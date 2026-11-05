@@ -1,5 +1,6 @@
 import type { FleetCounts } from './Fleet';
 import type { MapDef } from '../map/types';
+import type { PlayerPowers } from './World';
 
 export const SNAPSHOT_STRIDE = 13;
 export const PEDESTRIAN_SNAPSHOT_STRIDE = 5;
@@ -13,7 +14,8 @@ export type SimulationCommand =
     }
   | { type: 'take' | 'release' | 'protect'; id: number }
   | { type: 'counts'; fleet: FleetCounts }
-  | { type: 'signals'; scale: number };
+  | { type: 'signals'; scale: number }
+  | { type: 'powers'; powers: PlayerPowers };
 
 export interface SimulationSnapshot {
   type: 'snapshot';

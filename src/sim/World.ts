@@ -62,6 +62,22 @@ export interface Building {
   r: number;
 }
 
+/** Temporary arcade abilities of player-driven vehicles. */
+export interface PlayerPowers {
+  /** Higher acceleration and top speed. */
+  boost: boolean;
+  /** Passes through other vehicles (buildings still block). */
+  ghost: boolean;
+  /** AI traffic ahead slows down and pulls to the right. */
+  siren: boolean;
+}
+
+export const NO_POWERS: Readonly<PlayerPowers> = { boost: false, ghost: false, siren: false };
+const BOOST_ACCEL = 1.7;
+const BOOST_SPEED = 1.45;
+const SIREN_RANGE = 48;
+const SIREN_PULL_OVER = 1.5;
+
 export class World {
   readonly net: RoadNetwork;
   readonly vehicles: Vehicle[] = [];
@@ -71,6 +87,7 @@ export class World {
   readonly protectedIds = new Set<number>();
   time = 0;
   collisionCount = 0;
+  powers: PlayerPowers = { ...NO_POWERS };
   private signalScale = 1;
   private readonly rng: Random;
   private readonly pedestrianRng: Random;
@@ -267,13 +284,16 @@ export class World {
       gap = pedestrianGap;
       leadSpeed = 0;
     }
+    let pullOver = false;
     for (const p of players) {
       const g = coneGap(v, p);
       if (g < gap) {
         gap = g;
         leadSpeed = Math.max(0, p.speed);
       }
+      if (this.powers.siren && sirenReaches(p, v)) pullOver = true;
     }
+    if (pullOver) v0 = Math.min(v0, 1.2);
     if (v.stuckTime < 8) {
       for (const u of this.vehicles) {
         if (u === v || (v.kind !== 'bus' && u.kind !== 'bus')) continue;
@@ -292,7 +312,8 @@ export class World {
 
     // Pure pursuit towards a point further along the route.
     const ld = v.kind === 'bus' && lane.kind === 'connector' ? 3.5 : clamp(v.speed * 0.9, 3.5, 12);
-    const target = this.pathPoint(v, v.s + ld);
+    let target = this.pathPoint(v, v.s + ld);
+    if (pullOver && !v.isBike) target = add(target, scale(rightOf(fromAngle(v.heading)), SIREN_PULL_OVER));
     const dx = target.x - v.pos.x;
     const dy = target.y - v.pos.y;
     const c = Math.cos(v.heading);
@@ -583,17 +604,18 @@ export class World {
     const spec = v.spec;
     const { throttle, steer, handbrake } = v.input;
     const coast = () => -Math.sign(v.speed) * Math.min(Math.abs(v.speed) / dt, 0.5 + 0.015 * v.speed * v.speed);
+    const boost = this.powers.boost ? BOOST_ACCEL : 1;
     let acc: number;
-    if (throttle > 0) acc = v.speed < -0.2 ? spec.maxBrake : spec.maxAccel * throttle;
+    if (throttle > 0) acc = v.speed < -0.2 ? spec.maxBrake : spec.maxAccel * throttle * boost;
     else if (throttle < 0) acc = v.speed > 0.2 ? -spec.maxBrake : -spec.maxAccel * 0.6;
     else acc = coast();
     if (handbrake) acc = -Math.sign(v.speed) * Math.min(Math.abs(v.speed) / dt, 9);
     const steerTarget = (steer * spec.maxSteer) / (1 + Math.abs(v.speed) / 10);
-    v.integrate(dt, acc, steerTarget, 2.2, -spec.maxSpeed * 0.3);
+    v.integrate(dt, acc, steerTarget, 2.2, -spec.maxSpeed * 0.3, spec.maxSpeed * (this.powers.boost ? BOOST_SPEED : 1));
   }
 
   private collide(p: Vehicle): void {
-    for (const u of this.vehicleIndex.query(p.pos.x, p.pos.y, 8 + p.spec.length / 2)) {
+    if (!this.powers.ghost) for (const u of this.vehicleIndex.query(p.pos.x, p.pos.y, 8 + p.spec.length / 2)) {
       if (u === p || Math.abs(u.pos.x - p.pos.x) > 8 || Math.abs(u.pos.y - p.pos.y) > 8) continue;
       const mtv = satMTV(p.corners(), u.corners());
       if (mtv) {
@@ -981,6 +1003,16 @@ function coneGap(v: Vehicle, p: Vehicle): number {
   const extLat = Math.abs(Math.sin(rel)) * (p.spec.length / 2) + Math.abs(Math.cos(rel)) * (p.spec.width / 2);
   if (Math.abs(lat) > v.spec.width / 2 + extLat + 0.3) return Infinity;
   return fwd - v.spec.length / 2 - extFwd;
+}
+
+/** Whether an AI vehicle is in the siren's clearing corridor ahead of the player. */
+function sirenReaches(p: Vehicle, v: Vehicle): boolean {
+  const dx = v.pos.x - p.pos.x;
+  const dy = v.pos.y - p.pos.y;
+  const c = Math.cos(p.heading);
+  const s = Math.sin(p.heading);
+  const fwd = dx * c + dy * s;
+  return fwd > -4 && fwd < SIREN_RANGE && Math.abs(-dx * s + dy * c) < 9;
 }
 
 function bump(p: Vehicle, mtv: Vec2): void {

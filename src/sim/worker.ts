@@ -70,6 +70,8 @@ self.onmessage = (event: MessageEvent<SimulationCommand>) => {
     world.setFleet(command.fleet);
   } else if (command.type === 'signals') {
     world.setSignalScale(command.scale);
+  } else if (command.type === 'powers') {
+    world.powers = { ...command.powers };
   } else {
     const v = world.vehicles.find((vehicle) => vehicle.id === command.id);
     if (command.type === 'protect') {

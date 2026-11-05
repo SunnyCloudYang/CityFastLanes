@@ -12,6 +12,7 @@
       <section class="panel" id="panel-controls">
         <h1>铅笔城 <small>City Fast Lanes</small><button id="panel-toggle" aria-label="折叠面板">−</button></h1>
         <div id="panel-body">
+          <button id="dash-start" class="big">开始「铅笔快跑」<small>G</small></button>
           <label class="row">地图 <select id="map-select"></select></label>
           <div id="fleet-controls"></div>
           <div class="row">时速
@@ -41,9 +42,22 @@
       </section>
       <section class="panel" id="status"></section>
       <div id="toast" role="status"></div>
+      <section id="dash" aria-live="polite" hidden>
+        <div class="dash-time" id="dash-time">120</div>
+        <div class="dash-score"><b id="dash-score">0</b> 分</div>
+        <div class="dash-combo" id="dash-combo"><span id="dash-mult">×1</span><i id="dash-combo-bar"></i></div>
+        <div class="dash-powers" id="dash-powers"></div>
+      </section>
+      <div id="pops"></div>
+      <section class="panel" id="dash-result" hidden>
+        <div class="stamp" id="dash-rank">S</div>
+        <h2 id="dash-title">时间到！</h2>
+        <div id="dash-stats"></div>
+        <div class="row wrap"><button id="dash-again" class="big">再跑一次</button><button id="dash-close">回城观察</button></div>
+      </section>
       <section class="panel" id="help">
         <b>点击</b>选车 · <b>双击 / Enter</b>接管 · <b>Esc</b>交还 AI · <b>Tab</b>换车 · <b>V</b>切视角<br />
-        <b>WASD / 方向键</b>驾驶（观察时平移）· <b>空格</b>手刹 · <b>拖拽</b>平移 · <b>滚轮 / 双指</b>缩放 · <b>Q/E</b>旋转 · <b>P</b>暂停
+        <b>WASD / 方向键</b>驾驶（观察时平移）· <b>空格</b>手刹 · <b>拖拽</b>平移 · <b>滚轮 / 双指</b>缩放 · <b>Q/E</b>旋转 · <b>P</b>暂停 · <b>G</b>铅笔快跑
       </section>
       <div id="touch-controls">
         <div id="touch-joystick" aria-label="虚拟摇杆"><div id="touch-knob"></div></div>

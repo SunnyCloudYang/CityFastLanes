@@ -22,6 +22,25 @@ export interface HudCallbacks {
   onReplayRecord(): void;
   onReplayPlay(file: File): void;
   onReplayExport(): void;
+  onDashStart(): void;
+  onDashClose(): void;
+}
+
+export interface DashHudState {
+  timeLeft: number;
+  score: number;
+  multiplier: number;
+  /** 0..1 share of the combo window still left. */
+  combo: number;
+  powers: { name: string; kind: string; left: number }[];
+}
+
+export interface DashSummary {
+  rank: string;
+  score: number;
+  best: number;
+  newBest: boolean;
+  lines: string[];
 }
 
 export interface HudInit {
@@ -118,6 +137,9 @@ export class Hud {
       input.value = '';
     });
     $('replay-export').addEventListener('click', cb.onReplayExport);
+    $('dash-start').addEventListener('click', (event) => { (event.currentTarget as HTMLElement).blur(); cb.onDashStart(); });
+    $('dash-again').addEventListener('click', () => { this.hideDashResult(); cb.onDashStart(); });
+    $('dash-close').addEventListener('click', () => { this.hideDashResult(); cb.onDashClose(); });
     const panel = $('panel-controls');
     $('panel-toggle').addEventListener('click', () => {
       panel.classList.toggle('collapsed');
@@ -146,6 +168,42 @@ export class Hud {
     if (![...select.options].some((o) => o.value === id)) select.add(new Option(name, id));
     select.value = id;
   }
+  setDash(state: DashHudState | null): void {
+    const root = $('dash');
+    root.hidden = !state;
+    $('dash-start').innerHTML = `${state ? '结束本局' : '开始「铅笔快跑」'}<small>G</small>`;
+    if (!state) return;
+    const time = $('dash-time');
+    time.textContent = String(Math.ceil(state.timeLeft));
+    time.classList.toggle('hurry', state.timeLeft <= 10);
+    $('dash-score').textContent = String(state.score);
+    $('dash-mult').textContent = `×${state.multiplier}`;
+    $('dash-combo-bar').style.transform = `scaleX(${state.combo.toFixed(3)})`;
+    $('dash-powers').innerHTML = state.powers.map((p) => `<span class="chip ${p.kind}">${p.name} ${Math.ceil(p.left)}s</span>`).join('');
+  }
+
+  /** Floating comic-style text at a screen position. */
+  pop(text: string, x: number, y: number, tone: 'good' | 'bad' | 'big' | 'combo' | '' = ''): void {
+    const root = $('pops');
+    if (root.childElementCount > 24) root.firstElementChild?.remove();
+    const el = document.createElement('div');
+    el.className = `pop ${tone}`;
+    el.textContent = text;
+    el.style.left = `${x}px`;
+    el.style.top = `${y}px`;
+    el.addEventListener('animationend', () => el.remove());
+    root.append(el);
+  }
+
+  showDashResult(summary: DashSummary): void {
+    $('dash-rank').textContent = summary.rank;
+    $('dash-title').textContent = summary.newBest ? `新纪录！${summary.score} 分` : `${summary.score} 分`;
+    $('dash-stats').innerHTML = [...summary.lines, `本图最佳 <b>${summary.best}</b>`].map((line) => `<div>${line}</div>`).join('');
+    $('dash-result').hidden = false;
+  }
+
+  hideDashResult(): void { $('dash-result').hidden = true; }
+
   toast(message: string): void {
     const el = $('toast');
     el.textContent = message;

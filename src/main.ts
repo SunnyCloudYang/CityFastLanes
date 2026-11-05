@@ -7,11 +7,14 @@ import { parseMap, serializeMap } from './map/MapJson';
 import type { Lane } from './map/Lane';
 import type { MapDef } from './map/types';
 import { CameraRig, VIEW_NAMES, type ViewMode } from './render/CameraRig';
+import type { Vec2 } from './core/math';
 import { OverlayRenderer } from './render/OverlayRenderer';
 import { PedestrianRenderer } from './render/PedestrianRenderer';
+import { PickupRenderer } from './render/PickupRenderer';
 import { buildScene, type BuiltScene } from './render/SceneBuilder';
 import { SketchRenderer } from './render/sketch/SketchRenderer';
 import { interpolatedPose, VehicleRenderer } from './render/VehicleRenderer';
+import { COMBO_WINDOW, DoodleDash, POWER_NAMES, type DashEvent, type DashResult, type PowerKind } from './sim/DoodleDash';
 import { fleetFromTotals, motorTotal, type FleetCounts } from './sim/Fleet';
 import { Pedestrian } from './sim/Pedestrian';
 import { Objectives, type ObjectiveMode } from './sim/Objectives';
@@ -19,7 +22,7 @@ import { PEDESTRIAN_SNAPSHOT_STRIDE, SNAPSHOT_STRIDE, type SimulationCommand, ty
 import { Replay, type ReplayData, type ReplayInput } from './sim/Replay';
 import { TrafficScore } from './sim/TrafficScore';
 import { Vehicle, VEHICLE_KINDS } from './sim/Vehicle';
-import { World } from './sim/World';
+import { NO_POWERS, World, type PlayerPowers } from './sim/World';
 import { Hud } from './ui/Hud';
 import { MapEditor } from './ui/MapEditor';
 import './style.css';
@@ -29,6 +32,14 @@ const MAX_STEPS = 12;
 const KIND_NAMES = { car: '轿车', van: '厢式车', bus: '公交', taxi: '出租车', motorcycle: '摩托', bike: '自行车' };
 const VIEW_ORDER: ViewMode[] = ['top', 'chase', 'fp'];
 const OBJECTIVE_NAMES = { delivery: '送货', pickup: '接人', timed: '限时到达' };
+const POP_TONES: Record<DashEvent['kind'], 'good' | 'bad' | 'big' | 'combo' | ''> = {
+  star: '', trail: 'big', nearMiss: 'good', power: 'good', time: 'good', delivery: 'big', crash: 'bad', violation: 'bad', combo: 'combo', end: 'combo',
+};
+const DASH_BEST_KEY = 'cityfastlanes.dash-best';
+
+function loadDashBest(): Record<string, number> {
+  try { return JSON.parse(localStorage.getItem(DASH_BEST_KEY) ?? '{}') as Record<string, number>; } catch { return {}; }
+}
 
 class Game {
   private readonly renderer: THREE.WebGLRenderer;
@@ -38,6 +49,10 @@ class Game {
   private readonly vehicles = new VehicleRenderer();
   private readonly pedestrians = new PedestrianRenderer();
   private readonly overlay = new OverlayRenderer();
+  private readonly pickups = new PickupRenderer();
+  private readonly dash = new DoodleDash({ seed: 23 });
+  private powersKey = '';
+  private lastViolationCount = 0;
   private readonly rig = new CameraRig();
   private readonly sketch: SketchRenderer;
   private readonly input: Input;
@@ -84,7 +99,7 @@ class Game {
     this.renderer.shadowMap.autoUpdate = false;
     this.renderer.info.autoReset = false;
     container.appendChild(this.renderer.domElement);
-    this.scene.add(this.ambient, this.sun, this.sun.target, this.vehicles.group, this.pedestrians.group, this.overlay.group);
+    this.scene.add(this.ambient, this.sun, this.sun.target, this.vehicles.group, this.pedestrians.group, this.overlay.group, this.pickups.group);
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(4096, 4096);
     this.sun.shadow.bias = -0.0004;
@@ -116,6 +131,8 @@ class Game {
       onReplayRecord: () => this.toggleRecording(),
       onReplayPlay: (file) => this.importReplay(file),
       onReplayExport: () => this.exportReplay(),
+      onDashStart: () => this.toggleDash(),
+      onDashClose: () => { this.release(); this.select(null); },
     });
     new TouchControls(this.input, () => this.takeControl(), () => this.cycleView());
     this.setNight(this.settings.night);
@@ -139,6 +156,9 @@ class Game {
     const def = supplied ?? entry?.build() ?? this.customMaps.get(id) ?? MAPS[0].build();
     this.stopRecording();
     this.replaying = false;
+    if (this.dash.active) this.dash.stop();
+    this.hud.setDash(null);
+    this.powersKey = '';
     this.mapId = def.id;
     this.pendingSnapshot = null;
     if (this.built) {
@@ -243,16 +263,26 @@ class Game {
     const dt = this.lastScoreTime ? Math.max(0, snapshot.time - this.lastScoreTime) : 0;
     for (const signal of this.world.net.signals) signal.update(dt);
     this.world.time = snapshot.time;
+    this.world.collisionCount = snapshot.collisions;
     this.lastScoreTime = snapshot.time;
-    if (snapshot.collisions > this.lastCollisionCount && this.controlling) this.score.penalizeCollision();
-    this.lastCollisionCount = snapshot.collisions;
     this.updateGameplay(dt);
   }
 
   private updateGameplay(dt: number): void {
     const player = this.controlling ? this.selected : null;
+    const crashed = this.world.collisionCount > this.lastCollisionCount;
+    this.lastCollisionCount = this.world.collisionCount;
     if (player && dt > 0) {
+      if (crashed) this.score.penalizeCollision();
       this.score.step(this.world, player, dt);
+      const violations = this.score.events.filter((event) => event.type !== 'collision').length;
+      const newViolations = Math.max(0, violations - this.lastViolationCount);
+      this.lastViolationCount = violations;
+      if (this.dash.active) {
+        for (const event of this.dash.step(this.world, player, dt, { crashed, violations: newViolations })) this.showDashEvent(event);
+        this.syncPowers(this.dash.powers);
+        if (!this.dash.active) this.finishDash(this.dash.result);
+      }
       const objective = this.objectives.step(this.world, player, dt);
       if (objective && objective.id !== this.objectiveRouteId) {
         this.objectiveRouteId = objective.id;
@@ -261,7 +291,8 @@ class Game {
         this.overlay.setRoute(this.overlay.showRoutes ? objective.route : []);
       }
       if (objective?.status === 'completed') {
-        this.hud.toast(`目标完成！已完成 ${this.objectives.completedCount} 个`);
+        if (this.dash.active) this.dash.award(objective.destination);
+        else this.hud.toast(`目标完成！已完成 ${this.objectives.completedCount} 个`);
         this.objectives.next(this.world, player);
       } else if (objective?.status === 'expired') {
         this.hud.toast('时间到，已生成下一个目的地');
@@ -303,6 +334,7 @@ class Game {
     this.send({ type: 'take', id: v.id });
     this.controlling = true;
     this.score.reset();
+    this.lastViolationCount = 0;
     if (this.objectiveMode) {
       this.objectives.start(this.world, v, this.objectiveMode);
       this.objectiveRouteId = -1;
@@ -314,12 +346,108 @@ class Game {
     const v = this.selected;
     if (this.replay?.isRecording) this.stopRecording();
     this.replaying = false;
+    if (this.dash.active) this.finishDash(this.dash.stop());
     if (v) { this.world.releaseControl(v); this.send({ type: 'release', id: v.id }); }
     this.controlling = false;
     this.objectives.clear();
     this.objectiveRouteId = -1;
     this.overlay.setDestination(null);
     this.refreshRoute(true);
+  }
+
+  private toggleDash(): void {
+    if (this.dash.active) this.finishDash(this.dash.stop());
+    else this.startDash();
+  }
+
+  private startDash(): void {
+    if (this.editing) this.toggleEditor();
+    this.hud.hideDashResult();
+    this.replaying = false;
+    if (!this.controlling) {
+      const t = this.rig.target;
+      const drivable = this.world.vehicles.filter((u) => u.kind === 'car' || u.kind === 'taxi');
+      const pool = drivable.length ? drivable : this.world.vehicles;
+      const v = this.selected && this.selected.kind !== 'bus' ? this.selected
+        : pool.reduce<Vehicle | null>((best, u) => !best || Math.hypot(u.pos.x - t.x, u.pos.y - t.z) < Math.hypot(best.pos.x - t.x, best.pos.y - t.z) ? u : best, null);
+      if (!v) { this.hud.toast('没有可驾驶的车辆'); return; }
+      this.select(v.id);
+      this.takeControl();
+    }
+    const player = this.selected;
+    if (!this.controlling || !player) return;
+    this.objectives.start(this.world, player, 'delivery');
+    this.objectiveRouteId = -1;
+    this.score.reset();
+    this.lastViolationCount = 0;
+    this.dash.start(this.world, player);
+    if (this.rig.mode === 'top') this.rig.setMode('chase');
+    const el = this.renderer.domElement;
+    this.hud.pop('开跑！收集墨水星，擦肩连击', el.clientWidth / 2, el.clientHeight * 0.34, 'combo');
+  }
+
+  private finishDash(result: DashResult): void {
+    this.syncPowers(NO_POWERS);
+    this.hud.setDash(null);
+    if (!this.objectiveMode) {
+      this.objectives.clear();
+      this.objectiveRouteId = -1;
+      this.overlay.setDestination(null);
+      this.refreshRoute(true);
+    }
+    const bests = loadDashBest();
+    const previous = bests[this.mapId] ?? 0;
+    const newBest = result.score > previous;
+    if (newBest) {
+      bests[this.mapId] = result.score;
+      try { localStorage.setItem(DASH_BEST_KEY, JSON.stringify(bests)); } catch { /* storage may be unavailable */ }
+    }
+    this.hud.showDashResult({
+      rank: result.rank,
+      score: result.score,
+      best: Math.max(previous, result.score),
+      newBest,
+      lines: [
+        `墨水星 <b>${result.stars}</b> · 一笔画 <b>${result.trails}</b>`,
+        `擦肩而过 <b>${result.nearMisses}</b> · 送达 <b>${result.deliveries}</b>`,
+        `最高连击 <b>×${result.maxMultiplier}</b> · 碰撞 <b>${result.crashes}</b>`,
+      ],
+    });
+  }
+
+  private showDashEvent(event: DashEvent): void {
+    const el = this.renderer.domElement;
+    const at = event.kind === 'combo' || event.kind === 'end' ? { x: el.clientWidth / 2, y: el.clientHeight * 0.34 } : this.screenOf(event.pos);
+    if (!at) return;
+    const points = event.points ? ` ${event.points > 0 ? '+' : ''}${event.points}` : '';
+    this.hud.pop(`${event.text}${points}`, at.x, at.y, POP_TONES[event.kind]);
+  }
+
+  private syncPowers(powers: PlayerPowers): void {
+    const key = `${+powers.boost}${+powers.ghost}${+powers.siren}`;
+    if (key === this.powersKey) return;
+    this.powersKey = key;
+    this.world.powers = { ...powers };
+    this.send({ type: 'powers', powers: { ...powers } });
+  }
+
+  private screenOf(p: Vec2, height = 2.5): { x: number; y: number } | null {
+    const v = new THREE.Vector3(p.x, height, p.y).project(this.rig.camera);
+    if (v.z > 1 || Math.abs(v.x) > 1.1 || Math.abs(v.y) > 1.1) return null;
+    const el = this.renderer.domElement;
+    return { x: ((v.x + 1) / 2) * el.clientWidth, y: ((1 - v.y) / 2) * el.clientHeight };
+  }
+
+  private updateDashHud(): void {
+    if (!this.dash.active) return;
+    const timers = this.dash.powerTimers;
+    this.hud.setDash({
+      timeLeft: this.dash.timeLeft,
+      score: this.dash.score,
+      multiplier: this.dash.multiplier,
+      combo: this.dash.comboLeft / COMBO_WINDOW,
+      powers: (Object.keys(timers) as PowerKind[]).filter((k) => timers[k] > 0).map((k) => ({ kind: k, name: POWER_NAMES[k], left: timers[k] })),
+    });
   }
 
   private cycleSelection(): void {
@@ -376,6 +504,7 @@ class Game {
       case 'Enter': case 'KeyF': if (this.controlling) this.release(); else this.takeControl(); break;
       case 'Escape': if (this.editing) this.toggleEditor(); else if (this.controlling) this.release(); else this.select(null); break;
       case 'KeyV': this.cycleView(); break;
+      case 'KeyG': this.toggleDash(); break;
       case 'KeyQ': this.rig.rotate(-1); break;
       case 'KeyE': this.rig.rotate(1); break;
       case 'KeyP': this.togglePause(); break;
@@ -481,6 +610,7 @@ class Game {
       this.pendingSnapshot = null;
     }
     if (this.controlling && !this.selected) this.controlling = false;
+    if (this.dash.active && !this.controlling) this.finishDash(this.dash.stop());
     if (this.selectedId !== null && !this.selected) this.select(null);
     this.applyInput(real);
     if (!this.paused) {
@@ -523,6 +653,7 @@ class Game {
     this.vehicles.sync(this.world, alpha, this.selectedId, this.controlling, this.rig.mode === 'top');
     this.pedestrians.sync(this.world, alpha);
     this.overlay.update(this.world, this.clock);
+    this.pickups.update(this.dash.pickups, this.clock, this.rig.mode === 'top' ? Math.min(4, Math.max(1, this.rig.viewHeight / 90)) : 1);
     if (this.built) {
       for (const l of this.built.lamps) {
         l.mesh.material = this.built.lampMaterials[l.ctrl.state(l.group, 'straight')];
@@ -534,7 +665,7 @@ class Game {
     this.renderer.info.reset();
     this.sketch.render(this.scene, this.rig.camera, this.clock, this.rig.mode === 'fp' && v ? Math.abs(v.speed) : 0);
     this.statusTimer -= real;
-    if (this.statusTimer <= 0) { this.statusTimer = 0.15; this.refreshRoute(); this.updateStatus(v); }
+    if (this.statusTimer <= 0) { this.statusTimer = 0.1; this.refreshRoute(); this.updateStatus(v); this.updateDashHud(); }
     requestAnimationFrame(this.frame);
   };
 

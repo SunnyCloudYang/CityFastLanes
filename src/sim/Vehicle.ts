@@ -158,10 +158,10 @@ export class Vehicle {
   }
 
   /** Kinematic bicycle model step. Positive steer turns right. */
-  integrate(dt: number, accel: number, steerTarget: number, steerRate: number, minSpeed: number): void {
+  integrate(dt: number, accel: number, steerTarget: number, steerRate: number, minSpeed: number, maxSpeed = this.spec.maxSpeed): void {
     const maxD = steerRate * dt;
     this.steer += clamp(steerTarget - this.steer, -maxD, maxD);
-    this.speed = clamp(this.speed + accel * dt, minSpeed, this.spec.maxSpeed);
+    this.speed = clamp(this.speed + accel * dt, minSpeed, maxSpeed);
     this.heading = wrapAngle(this.heading + (this.speed / this.spec.wheelbase) * Math.tan(this.steer) * dt);
     this.pos.x += Math.cos(this.heading) * this.speed * dt;
     this.pos.y += Math.sin(this.heading) * this.speed * dt;
