@@ -48,7 +48,7 @@ export class CameraRig {
   }
 
   zoom(factor: number): void {
-    if (this.mode === 'top') this.viewHeight = clamp(this.viewHeight * factor, 30, 800);
+    if (this.mode === 'top') this.viewHeight = clamp(this.viewHeight * factor, 30, 3600);
     else if (this.mode === 'chase') this.chaseDistance = clamp(this.chaseDistance * factor, 4, 30);
   }
 

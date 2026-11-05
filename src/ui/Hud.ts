@@ -1,9 +1,11 @@
+import { FLEET_LABELS, FLEET_LIMITS, type FleetCounts } from '../sim/Fleet';
+import { VEHICLE_KINDS } from '../sim/Vehicle';
 import type { SketchStyle } from '../render/sketch/SketchRenderer';
 import type { ObjectiveMode } from '../sim/Objectives';
 
 export interface HudCallbacks {
   onMap(id: string): void;
-  onCounts(cars: number, bikes: number): void;
+  onFleet(fleet: FleetCounts): void;
   onSpeed(scale: number): void;
   onPause(): void;
   onSketch(enabled: boolean): void;
@@ -25,8 +27,7 @@ export interface HudCallbacks {
 export interface HudInit {
   maps: { id: string; name: string }[];
   mapId: string;
-  cars: number;
-  bikes: number;
+  fleet: FleetCounts;
   style: SketchStyle;
   night: number;
   sketch: boolean;
@@ -48,21 +49,36 @@ export class Hud {
       cb.onMap(select.value);
       select.blur();
     });
-    const cars = $<HTMLInputElement>('car-count');
-    const bikes = $<HTMLInputElement>('bike-count');
-    cars.value = String(init.cars);
-    bikes.value = String(init.bikes);
-    const sync = () => {
-      $('car-count-val').textContent = cars.value;
-      $('bike-count-val').textContent = bikes.value;
+    const fleetRoot = $('fleet-controls');
+    const inputs = new Map<string, HTMLInputElement>();
+    const readFleet = (): FleetCounts => {
+      const fleet = { ...init.fleet };
+      for (const kind of VEHICLE_KINDS) fleet[kind] = Number(inputs.get(kind)!.value);
+      return fleet;
     };
-    sync();
-    for (const el of [cars, bikes]) {
-      el.addEventListener('input', () => {
-        sync();
-        cb.onCounts(Number(cars.value), Number(bikes.value));
+    for (const kind of VEHICLE_KINDS) {
+      const label = document.createElement('label');
+      label.className = 'row';
+      const name = document.createElement('span');
+      name.className = 'fleet-name';
+      name.textContent = FLEET_LABELS[kind];
+      const input = document.createElement('input');
+      input.type = 'range';
+      input.id = `${kind}-count`;
+      input.min = '0';
+      input.max = String(FLEET_LIMITS[kind]);
+      input.value = String(init.fleet[kind]);
+      const value = document.createElement('span');
+      value.id = `${kind}-count-val`;
+      value.textContent = input.value;
+      label.append(name, input, value);
+      fleetRoot.append(label);
+      inputs.set(kind, input);
+      input.addEventListener('input', () => {
+        value.textContent = input.value;
+        cb.onFleet(readFleet());
       });
-      el.addEventListener('change', () => el.blur());
+      input.addEventListener('change', () => input.blur());
     }
     for (const b of this.speedBtns) b.addEventListener('click', () => cb.onSpeed(Number(b.dataset.speed)));
     this.pauseBtn.addEventListener('click', () => cb.onPause());
@@ -110,6 +126,13 @@ export class Hud {
     if (matchMedia('(max-width: 700px), (pointer: coarse)').matches) panel.classList.add('collapsed');
   }
 
+  setFleet(fleet: FleetCounts): void {
+    for (const kind of VEHICLE_KINDS) {
+      const input = $<HTMLInputElement>(`${kind}-count`);
+      input.value = String(fleet[kind]);
+      $(`${kind}-count-val`).textContent = input.value;
+    }
+  }
   setStatus(html: string): void { this.status.innerHTML = html; }
   setSpeed(scale: number): void { for (const b of this.speedBtns) b.classList.toggle('active', Number(b.dataset.speed) === scale); }
   setPaused(paused: boolean): void {

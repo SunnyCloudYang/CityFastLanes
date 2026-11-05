@@ -12,6 +12,7 @@ import { PedestrianRenderer } from './render/PedestrianRenderer';
 import { buildScene, type BuiltScene } from './render/SceneBuilder';
 import { SketchRenderer } from './render/sketch/SketchRenderer';
 import { interpolatedPose, VehicleRenderer } from './render/VehicleRenderer';
+import { fleetFromTotals, motorTotal, type FleetCounts } from './sim/Fleet';
 import { Pedestrian } from './sim/Pedestrian';
 import { Objectives, type ObjectiveMode } from './sim/Objectives';
 import { PEDESTRIAN_SNAPSHOT_STRIDE, SNAPSHOT_STRIDE, type SimulationCommand, type SimulationSnapshot } from './sim/protocol';
@@ -46,8 +47,7 @@ class Game {
   private readonly customMaps = new Map<string, MapDef>();
   private settings: Settings = loadSettings();
   private mapId = MAPS[0].id;
-  private cars = this.settings.cars;
-  private bikes = this.settings.bikes;
+  private fleet: FleetCounts = { ...this.settings.fleet };
   private selectedId: number | null = null;
   private controlling = false;
   private paused = false;
@@ -94,12 +94,10 @@ class Game {
     this.input = new Input((code) => this.onKey(code));
     this.hud = new Hud({ maps: MAPS, ...this.settings }, {
       onMap: (id) => this.loadMap(id),
-      onCounts: (cars, bikes) => {
-        this.cars = cars;
-        this.bikes = bikes;
-        this.world.targetMotor = cars;
-        this.world.targetBikes = bikes;
-        this.send({ type: 'counts', cars, bikes });
+      onFleet: (fleet) => {
+        this.fleet = fleet;
+        this.world.setFleet(fleet);
+        this.send({ type: 'counts', fleet });
         this.persist();
       },
       onSpeed: (s) => this.setSpeed(s),
@@ -131,8 +129,7 @@ class Game {
 
   private persist(): void {
     this.settings.mapId = this.mapId;
-    this.settings.cars = this.cars;
-    this.settings.bikes = this.bikes;
+    this.settings.fleet = { ...this.fleet };
     this.settings.sketch = this.sketch.enabled;
     saveSettings(this.settings);
   }
@@ -140,6 +137,8 @@ class Game {
   private loadMap(id: string, supplied?: MapDef): void {
     const entry = MAPS.find((m) => m.id === id);
     const def = supplied ?? entry?.build() ?? this.customMaps.get(id) ?? MAPS[0].build();
+    this.stopRecording();
+    this.replaying = false;
     this.mapId = def.id;
     this.pendingSnapshot = null;
     if (this.built) {
@@ -147,7 +146,7 @@ class Game {
       this.built.dispose();
     }
     this.vehicles.clear();
-    this.world = new World(def, this.cars, this.bikes);
+    this.world = new World(def, this.fleet);
     this.startWorker();
     this.built = buildScene(this.world.net);
     this.scene.add(this.built.root);
@@ -199,7 +198,7 @@ class Game {
       this.simWorker = null;
       this.hud.toast('Worker 不可用，已切换主线程模拟');
     };
-    worker.postMessage({ type: 'init', def: this.world.def, cars: this.cars, bikes: this.bikes } satisfies SimulationCommand);
+    worker.postMessage({ type: 'init', def: this.world.def, fleet: this.fleet } satisfies SimulationCommand);
   }
 
   private send(command: SimulationCommand): void { this.simWorker?.postMessage(command); }
@@ -313,6 +312,8 @@ class Game {
 
   private release(): void {
     const v = this.selected;
+    if (this.replay?.isRecording) this.stopRecording();
+    this.replaying = false;
     if (v) { this.world.releaseControl(v); this.send({ type: 'release', id: v.id }); }
     this.controlling = false;
     this.objectives.clear();
@@ -539,7 +540,10 @@ class Game {
 
   private updateStatus(v: Vehicle | null): void {
     const mode = this.replaying ? '回放' : this.controlling ? '驾驶中' : v ? '跟随' : this.editing ? '编辑地图' : '观察';
-    const lines = [`<div class="mode">${mode} · ${VIEW_NAMES[this.rig.mode]}</div>`, `<div>车辆 ${this.world.count(false)} · 自行车 ${this.world.count(true)} · 行人 ${this.world.pedestrians.length}</div>`];
+    const lines = [
+      `<div class="mode">${mode} · ${VIEW_NAMES[this.rig.mode]}</div>`,
+      `<div>车辆 ${this.world.count(false)} · 自行车 ${this.world.count(true)} · 公交 ${this.world.countKind('bus')} · 行人 ${this.world.pedestrians.length}</div>`,
+    ];
     if (v) lines.push(`<div class="accent">${KIND_NAMES[v.kind]} #${v.id}</div>`, `<div class="speed">${Math.round(Math.abs(v.speed) * 3.6)} <small>km/h</small></div>`);
     if (this.controlling) lines.push(`<div>交规评分 <b>${this.score.score}</b> · 安全 ${Math.floor(this.score.safeStreak)}s</div>`);
     const objective = this.objectives.current;
@@ -600,20 +604,38 @@ class Game {
 
   private toggleRecording(): void {
     if (this.replay?.isRecording) {
-      this.replay.finish();
-      this.hud.setRecording(false);
-      this.hud.toast(`已记录 ${this.replay.frameCount} 帧，可导出回放`);
+      this.stopRecording();
       return;
     }
+    // Playback rebuilds the world from the seed, so recording must also start
+    // from a fresh world with the driven vehicle already under player control.
+    const wanted = this.selectedId;
     this.replaying = false;
-    this.replay = new Replay(this.replayConfig());
+    this.loadMap(this.mapId);
+    const v = this.world.vehicles.find((u) => u.id === wanted) ?? this.world.vehicles[0];
+    if (!v) { this.hud.toast('当前地图没有可驾驶的车辆'); return; }
+    this.select(v.id);
+    this.takeControl();
+    this.replay = new Replay({ ...this.replayConfig(), vehicleId: v.id });
     this.replay.startRecording();
     this.hud.setRecording(true);
-    this.hud.toast('开始记录固定步长驾驶输入');
+    this.hud.toast(`已重置城市并接管 #${v.id}，开始记录（交还 AI 即停止）`);
+  }
+
+  private stopRecording(): void {
+    if (!this.replay?.isRecording) return;
+    this.replay.finish();
+    this.hud.setRecording(false);
+    this.hud.toast(`已记录 ${this.replay.frameCount} 帧，可导出回放`);
   }
 
   private replayConfig() {
-    return { seed: this.world.def.seed, mapId: this.world.def.id, initialVehicles: { motor: this.cars, bikes: this.bikes }, dt: DT };
+    return {
+      seed: this.world.def.seed,
+      mapId: this.world.def.id,
+      initialVehicles: { motor: motorTotal(this.fleet), bikes: this.fleet.bike, fleet: { ...this.fleet } },
+      dt: DT,
+    };
   }
 
   private exportReplay(): void {
@@ -629,7 +651,8 @@ class Game {
       const entry = MAPS.find((m) => m.id === data.mapId);
       const def = entry?.build() ?? this.customMaps.get(data.mapId);
       if (!def || def.seed !== data.seed) throw new Error('找不到回放对应的地图与种子；导入地图的临时 ID 不可跨会话回放');
-      this.cars = data.initialVehicles.motor; this.bikes = data.initialVehicles.bikes;
+      this.fleet = data.initialVehicles.fleet ?? fleetFromTotals(data.initialVehicles.motor, data.initialVehicles.bikes);
+      this.hud.setFleet(this.fleet);
       this.loadMap(data.mapId);
       const recorded = data.vehicleId !== null ? this.world.vehicles.find((v) => v.id === data.vehicleId) : undefined;
       const first = recorded ?? this.world.vehicles[0];
@@ -637,6 +660,7 @@ class Game {
       if (!recorded && data.vehicleId !== null) this.hud.toast('找不到录像中的车辆，改为回放到第一辆车');
       this.select(first.id); this.takeControl();
       this.replay = new Replay({ seed: data.seed, mapId: data.mapId, initialVehicles: data.initialVehicles, dt: data.dt, vehicleId: data.vehicleId });
+      this.replay.startPlayback(data);
       this.replaying = true;
       this.hud.setRecording(false);
       this.hud.toast(`开始回放 ${data.frames.length} 帧`);

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { STOP_LINE_DISTANCE } from '../src/map/constants';
 import { findRoute } from '../src/map/Pathfinding';
 import { MAPS } from '../src/map/maps';
 import { RoadNetwork } from '../src/map/RoadNetwork';
@@ -66,6 +67,28 @@ describe('M2 traffic rules', () => {
     expect(net.connectors.some((lane) => lane.traffic === 'bike')).toBe(true);
     expect(net.connectors.some((lane) => lane.traffic === 'motor')).toBe(true);
     expect(net.signals.some((signal) => signal.phases.length === 4)).toBe(true);
+  });
+
+  it('queues the first vehicle behind the painted stop line at red signals', () => {
+    const w = new World(MAPS[0].build(), 220, 0);
+    let samples = 0;
+    let worst = Infinity;
+    for (let i = 0; i < 60 * 90; i++) {
+      w.step(1 / 60);
+      if (i % 30) continue;
+      for (const v of w.vehicles) {
+        const lane = v.lane;
+        if (v.controller !== 'ai' || lane?.kind !== 'road' || !lane.signal || Math.abs(v.speed) > 0.05) continue;
+        if (lane.signal.ctrl.state(lane.signal.group) !== 'red') continue;
+        const t = { x: Math.cos(v.heading), y: Math.sin(v.heading) };
+        const nose = (lane.end.x - v.pos.x) * t.x + (lane.end.y - v.pos.y) * t.y - v.spec.length / 2;
+        if (nose > 8) continue;
+        samples++;
+        worst = Math.min(worst, nose);
+      }
+    }
+    expect(samples).toBeGreaterThan(20);
+    expect(worst).toBeGreaterThan(STOP_LINE_DISTANCE - 0.15);
   });
 
   it('uses MOBIL to overtake with smooth lane transitions', () => {

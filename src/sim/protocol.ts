@@ -1,17 +1,18 @@
+import type { FleetCounts } from './Fleet';
 import type { MapDef } from '../map/types';
 
 export const SNAPSHOT_STRIDE = 13;
 export const PEDESTRIAN_SNAPSHOT_STRIDE = 5;
 
 export type SimulationCommand =
-  | { type: 'init'; def: MapDef; cars: number; bikes: number }
+  | { type: 'init'; def: MapDef; fleet: FleetCounts }
   | {
       type: 'step';
       dt: number;
       input?: { id: number; throttle: number; steer: number; handbrake: boolean };
     }
   | { type: 'take' | 'release' | 'protect'; id: number }
-  | { type: 'counts'; cars: number; bikes: number }
+  | { type: 'counts'; fleet: FleetCounts }
   | { type: 'signals'; scale: number };
 
 export interface SimulationSnapshot {

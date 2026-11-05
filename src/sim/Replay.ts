@@ -1,4 +1,6 @@
 import { clamp } from '../core/math';
+import { VEHICLE_KINDS } from './Vehicle';
+import type { FleetCounts } from './Fleet';
 
 export const REPLAY_FORMAT_VERSION = 1;
 export const REPLAY_LIMITS = {
@@ -21,6 +23,8 @@ export interface ReplayConfig {
   initialVehicles: {
     motor: number;
     bikes: number;
+    /** Exact per-kind targets. Older replays only store the two totals. */
+    fleet?: FleetCounts;
   };
   /** Fixed simulation step in seconds. */
   dt: number;
@@ -190,13 +194,16 @@ function validateReplay(value: unknown, maxFrames: number): ReplayData {
     }
     return { throttle: frame.throttle, steer: frame.steer, handbrake: frame.handbrake };
   });
+  const vehicles = value.initialVehicles as { motor: number; bikes: number; fleet?: unknown };
+  const fleet = parseFleet(vehicles.fleet);
   return {
     version: REPLAY_FORMAT_VERSION,
     seed: value.seed as number,
     mapId: value.mapId as string,
     initialVehicles: {
-      motor: (value.initialVehicles as { motor: number }).motor,
-      bikes: (value.initialVehicles as { bikes: number }).bikes,
+      motor: vehicles.motor,
+      bikes: vehicles.bikes,
+      ...(fleet ? { fleet } : {}),
     },
     dt: value.dt as number,
     vehicleId: (value.vehicleId as number | null | undefined) ?? null,
@@ -231,16 +238,35 @@ function validateHeader(value: Record<string, unknown>): void {
       throw new TypeError('Invalid replay: vehicleId must be a non-negative safe integer');
     }
   }
+  parseFleet(value.initialVehicles.fleet);
 }
 
 function copyConfig(config: ReplayConfig): ReplayConfig {
   return {
     seed: config.seed,
     mapId: config.mapId,
-    initialVehicles: { ...config.initialVehicles },
+    initialVehicles: {
+      motor: config.initialVehicles.motor,
+      bikes: config.initialVehicles.bikes,
+      ...(config.initialVehicles.fleet ? { fleet: { ...config.initialVehicles.fleet } } : {}),
+    },
     dt: config.dt,
     vehicleId: config.vehicleId ?? null,
   };
+}
+
+function parseFleet(value: unknown): FleetCounts | undefined {
+  if (value === undefined) return undefined;
+  if (!isRecord(value)) throw new TypeError('Invalid replay: fleet must be an object');
+  const fleet = {} as FleetCounts;
+  for (const kind of VEHICLE_KINDS) {
+    const count = value[kind];
+    if (!Number.isSafeInteger(count) || (count as number) < 0 || (count as number) > REPLAY_LIMITS.maxInitialVehicles) {
+      throw new RangeError(`Invalid replay: fleet.${kind} is outside the supported range`);
+    }
+    fleet[kind] = count as number;
+  }
+  return fleet;
 }
 
 function frameLimit(value: number | undefined): number {

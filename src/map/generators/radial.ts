@@ -10,8 +10,8 @@ export interface RadialOptions {
   seed: number;
   /** Defaults to 8. */
   spokes?: number;
-  /** Number of circular roads, either 2 or 3. Defaults to 3. */
-  rings?: 2 | 3;
+  /** Number of circular roads, from 2 to 4. Defaults to 3. */
+  rings?: 2 | 3 | 4;
   ringSpacing?: number;
   speedLimit?: number;
   parkChance?: number;

@@ -51,9 +51,9 @@ export const SPECS: Record<VehicleKind, VehicleSpec> = {
     eyeForward: 1.9,
   },
   bus: {
-    length: 10.5,
+    length: 9,
     width: 2.5,
-    wheelbase: 5.6,
+    wheelbase: 4.8,
     maxSteer: 0.45,
     maxAccel: 1.5,
     maxBrake: 5,
@@ -62,7 +62,7 @@ export const SPECS: Record<VehicleKind, VehicleSpec> = {
     desiredSpeed: 11,
     laneOffset: 0,
     eyeHeight: 2.2,
-    eyeForward: 3.4,
+    eyeForward: 2.9,
   },
   taxi: {
     length: 4.4,

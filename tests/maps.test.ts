@@ -133,14 +133,14 @@ describe.each(MAPS)('map $id road clearance', (entry) => {
     const def = entry.build();
     const net = new RoadNetwork(def);
     const blocks = def.decor.filter((item) => item.type === 'block');
+    let hit = '';
     for (const lane of net.roadLanes) {
-      for (let s = 12; s < lane.length - 12; s += 2) {
+      for (let s = 12; s < lane.length - 12 && !hit; s += 2) {
         const point = lane.pointAt(s).p;
-        for (const block of blocks) {
-          expect(pointInPolygon(point, block.polygon), `lane ${lane.id} enters a raised block at s=${s}`).toBe(false);
-        }
+        if (blocks.some((block) => pointInPolygon(point, block.polygon))) hit = `lane ${lane.id} enters a raised block at s=${s}`;
       }
     }
+    expect(hit).toBe('');
   });
 });
 

@@ -21,8 +21,8 @@ export function generateRing(options: RingOptions): MapDef {
   const segments = options.segments ?? 18;
   const radius = options.radius ?? 144;
   const entranceLength = options.entranceLength ?? 64;
-  if (!Number.isInteger(segments) || segments < 12 || segments > 24) {
-    throw new Error('Ring segments must be an integer in 12..24');
+  if (!Number.isInteger(segments) || segments < 12 || segments > 32) {
+    throw new Error('Ring segments must be an integer in 12..32');
   }
   if (!Number.isFinite(radius) || radius < 70 || !Number.isFinite(entranceLength) || entranceLength < 40) {
     throw new Error('Ring radius and entranceLength are too small or non-finite');

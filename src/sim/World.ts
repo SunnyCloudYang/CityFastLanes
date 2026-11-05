@@ -16,7 +16,7 @@ import {
   wrapAngle,
   type Vec2,
 } from '../core/math';
-import { LANE_WIDTH, laneCenterOffset } from '../map/constants';
+import { LANE_WIDTH, laneCenterOffset, STOP_LINE_DISTANCE } from '../map/constants';
 import type { Lane } from '../map/Lane';
 import { findRoute } from '../map/Pathfinding';
 import { RoadNetwork } from '../map/RoadNetwork';
@@ -24,14 +24,16 @@ import type { MapDef } from '../map/types';
 import { idm, type IdmParams } from './ai/IDM';
 import { satMTV } from './Collision';
 import { Pedestrian } from './Pedestrian';
-import { SPECS, Vehicle, type VehicleKind } from './Vehicle';
+import { clampFleet, fleetFromTotals, motorTotal, type FleetCounts } from './Fleet';
+import { SPECS, VEHICLE_KINDS, Vehicle, type VehicleKind } from './Vehicle';
 
 const MOTOR_COLORS = [0xd9534f, 0x3b7dd8, 0xe0a030, 0x4caf7a, 0x8e6cc0, 0xe7e3da, 0x5a5a5a, 0xd96f9e];
 const BIKE_COLORS = [0xe0433a, 0x2f8fd0, 0xf0b429, 0x3fae6a, 0xff7a3d];
 const IDM_MOTOR = { b: 2.2, T: 1.3, s0: 2 };
 const IDM_BIKE = { b: 2, T: 1, s0: 1 };
 const STUCK_LIMIT = 45;
-const STOP_LINE_BUFFER = 2.8;
+/** Standstill distance from the vehicle nose to the lane end: just behind the painted stop line. */
+const STOP_LINE_BUFFER = STOP_LINE_DISTANCE + 0.3;
 const LOOKAHEAD_LIMIT = 70;
 /** How far into a sibling connector a vehicle still blocks the shared mouth. */
 const SIBLING_WINDOW = 10;
@@ -80,12 +82,16 @@ export class World {
   private readonly vehicleIndex = new SpatialHash<Vehicle>(16);
   private nextVehicleId = 1;
 
+  /** Per-kind population targets. `targetMotor` / `targetBikes` mirror the totals. */
+  readonly targets: FleetCounts;
+
   constructor(
     readonly def: MapDef,
-    public targetMotor: number,
-    public targetBikes: number,
+    population: number | FleetCounts,
+    bikes = 0,
     seed = def.seed,
   ) {
+    this.targets = typeof population === 'number' ? fleetFromTotals(population, bikes) : clampFleet(population);
     this.net = new RoadNetwork(def);
     this.rng = new Random(seed * 9973 + 1);
     this.pedestrianRng = new Random(seed * 6151 + 17);
@@ -124,6 +130,33 @@ export class World {
     let n = 0;
     for (const v of this.vehicles) if (v.isBike === bikes) n++;
     return n;
+  }
+
+  countKind(kind: VehicleKind): number {
+    let n = 0;
+    for (const v of this.vehicles) if (v.kind === kind) n++;
+    return n;
+  }
+
+  get targetMotor(): number {
+    return motorTotal(this.targets);
+  }
+
+  set targetMotor(value: number) {
+    this.targets.car = Math.max(0, this.targets.car + Math.round(value) - this.targetMotor);
+  }
+
+  get targetBikes(): number {
+    return this.targets.bike;
+  }
+
+  set targetBikes(value: number) {
+    this.targets.bike = Math.max(0, Math.round(value));
+  }
+
+  setFleet(fleet: FleetCounts): void {
+    const next = clampFleet(fleet);
+    for (const kind of VEHICLE_KINDS) this.targets[kind] = next[kind];
   }
 
   step(dt: number): void {
@@ -841,32 +874,36 @@ export class World {
   // ---------------------------------------------------------------- population
 
   private fill(): void {
-    for (let tries = 0; tries < 600; tries++) {
-      const needBikes = this.count(true) < this.targetBikes;
-      const needMotor = this.count(false) < this.targetMotor;
-      if (!needBikes && !needMotor) break;
-      const bike = needBikes && (!needMotor || this.rng.chance(0.3));
-      this.trySpawn(bike ? 'bike' : this.randomMotorKind(), []);
+    const total = VEHICLE_KINDS.reduce((sum, kind) => sum + this.targets[kind], 0);
+    const budget = Math.max(800, total * 6);
+    for (let tries = 0; tries < budget; tries++) {
+      const kind = this.mostWanted();
+      if (!kind) break;
+      this.trySpawn(kind, []);
     }
   }
 
-  private randomMotorKind(): VehicleKind {
-    const r = this.rng.next();
-    if (r < 0.06) return 'bus';
-    if (r < 0.16) return 'van';
-    if (r < 0.28) return 'taxi';
-    if (r < 0.36) return 'motorcycle';
-    return 'car';
+  /** Kind furthest below its target, so a slider change fills that type first. */
+  private mostWanted(): VehicleKind | null {
+    let best: VehicleKind | null = null;
+    let gap = 0;
+    for (const kind of VEHICLE_KINDS) {
+      const need = this.targets[kind] - this.countKind(kind);
+      if (need > gap) {
+        gap = need;
+        best = kind;
+      }
+    }
+    return best;
   }
 
   private spawnTick(players: Vehicle[]): void {
-    for (const bikes of [false, true]) {
-      const target = bikes ? this.targetBikes : this.targetMotor;
-      const n = this.count(bikes);
-      if (n < target) this.trySpawn(bikes ? 'bike' : this.randomMotorKind(), players);
-      else if (n > target) {
+    for (const kind of VEHICLE_KINDS) {
+      const n = this.countKind(kind);
+      if (n < this.targets[kind]) this.trySpawn(kind, players);
+      else if (n > this.targets[kind]) {
         const victim = this.vehicles.find(
-          (v) => v.isBike === bikes && v.controller === 'ai' && !this.protectedIds.has(v.id),
+          (v) => v.kind === kind && v.controller === 'ai' && !this.protectedIds.has(v.id),
         );
         if (victim) this.remove(victim);
       }

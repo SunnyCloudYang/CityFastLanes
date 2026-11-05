@@ -5,7 +5,7 @@ import type { World } from '../sim/World';
 
 const TYRE = 0x333338;
 const GLASS = 0xd3dae0;
-const CAPACITY = 600;
+const CAPACITY = 1400;
 
 interface PartDef {
   geometry: THREE.BufferGeometry;
@@ -153,7 +153,8 @@ export class VehicleRenderer {
       const list = vehicles.get(kind)!;
       const batches = this.batches.get(kind)!;
       for (const batch of batches) batch.ids.length = 0;
-      for (let i = 0; i < list.length; i++) {
+      const count = Math.min(list.length, CAPACITY);
+      for (let i = 0; i < count; i++) {
         const v = list[i];
         const pose = interpolatedPose(v, alpha);
         position.set(pose.x, 0.2, pose.y);
@@ -177,7 +178,7 @@ export class VehicleRenderer {
         }
       }
       for (const batch of batches) {
-        batch.mesh.count = list.length;
+        batch.mesh.count = count;
         batch.mesh.visible = !batch.nightOnly || this.night > 0.1;
         batch.mesh.instanceMatrix.needsUpdate = true;
         if (batch.mesh.instanceColor) batch.mesh.instanceColor.needsUpdate = true;

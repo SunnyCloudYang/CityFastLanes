@@ -53,7 +53,7 @@ function snapshot(): void {
 self.onmessage = (event: MessageEvent<SimulationCommand>) => {
   const command = event.data;
   if (command.type === 'init') {
-    world = new World(command.def, command.cars, command.bikes);
+    world = new World(command.def, command.fleet);
   } else if (!world) {
     return;
   } else if (command.type === 'step') {
@@ -67,8 +67,7 @@ self.onmessage = (event: MessageEvent<SimulationCommand>) => {
     }
     world.step(command.dt);
   } else if (command.type === 'counts') {
-    world.targetMotor = command.cars;
-    world.targetBikes = command.bikes;
+    world.setFleet(command.fleet);
   } else if (command.type === 'signals') {
     world.setSignalScale(command.scale);
   } else {
