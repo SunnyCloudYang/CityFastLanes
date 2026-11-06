@@ -25,7 +25,8 @@ function snapshot(): void {
     data[o + 9] = v.prevHeading;
     data[o + 10] = v.speed;
     data[o + 11] = v.steer;
-    data[o + 12] = v.controller === 'player' ? 1 : 0;
+    data[o + 12] = v.controller === 'player' ? 1 : v.controller === 'pursuit' ? 2 : 0;
+    data[o + 13] = (v.police ? 1 : 0) | (v.pursuing ? 2 : 0);
   }
   const pedestrianData = new Float32Array(world.pedestrians.length * PEDESTRIAN_SNAPSHOT_STRIDE);
   for (let i = 0; i < world.pedestrians.length; i++) {
@@ -46,6 +47,8 @@ function snapshot(): void {
     time: world.time,
     routes,
     collisions: world.collisionCount,
+    wanted: world.wanted.snapshot(),
+    wantedEvents: world.wanted.drainEvents(),
   };
   self.postMessage(message, [message.data, message.pedestrianData]);
 }
@@ -72,6 +75,8 @@ self.onmessage = (event: MessageEvent<SimulationCommand>) => {
     world.setSignalScale(command.scale);
   } else if (command.type === 'powers') {
     world.powers = { ...command.powers };
+  } else if (command.type === 'police') {
+    world.setPolice(command.enabled);
   } else {
     const v = world.vehicles.find((vehicle) => vehicle.id === command.id);
     if (command.type === 'protect') {

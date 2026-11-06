@@ -20,9 +20,20 @@ export class OverlayRenderer {
   private readonly heat: THREE.InstancedMesh;
   private readonly destinationMarker: THREE.Mesh;
   private destination: Vec2 | null = null;
+  private readonly searchZone: THREE.Mesh;
 
   constructor() {
     this.group.add(this.routeGroup);
+    this.searchZone = new THREE.Mesh(
+      new THREE.RingGeometry(0.965, 1, 72).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: 0x2f6fd0, transparent: true, opacity: 0.6, depthWrite: false }),
+    );
+    this.searchZone.add(new THREE.Mesh(
+      new THREE.CircleGeometry(1, 72).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: 0x2f6fd0, transparent: true, opacity: 0.08, depthWrite: false }),
+    ));
+    this.searchZone.visible = false;
+    this.group.add(this.searchZone);
     const geometry = new THREE.CircleGeometry(12, 20).rotateX(-Math.PI / 2);
     const material = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.2, depthWrite: false });
     this.heat = new THREE.InstancedMesh(geometry, material, 400);
@@ -63,6 +74,14 @@ export class OverlayRenderer {
       arrow.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction);
       this.routeGroup.add(arrow);
     }
+  }
+
+  /** Where the police are combing for the player after losing sight. */
+  setSearch(zone: { x: number; y: number; r: number } | null): void {
+    this.searchZone.visible = !!zone;
+    if (!zone) return;
+    this.searchZone.position.set(zone.x, 0.16, zone.y);
+    this.searchZone.scale.setScalar(zone.r);
   }
 
   setDestination(point: Vec2 | null): void {

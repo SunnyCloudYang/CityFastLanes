@@ -152,7 +152,7 @@ summary {
 
 #toast {
   position: absolute;
-  top: 18px;
+  top: 176px;
   left: 50%;
   transform: translateX(-50%);
   padding: 7px 15px;
@@ -192,7 +192,7 @@ button.big small {
 
 #dash {
   position: absolute;
-  top: 64px;
+  top: 104px;
   left: 50%;
   transform: translateX(-50%) rotate(-0.7deg);
   display: flex;
@@ -360,6 +360,96 @@ button.big small {
   100% { transform: scale(1) rotate(-12deg); opacity: 1; }
 }
 
+#wanted {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  min-width: 200px;
+  padding: 4px 12px 6px;
+  text-align: center;
+  background: rgba(250, 247, 240, 0.92);
+  border: 2px solid var(--ink);
+  border-radius: 12px 4px 14px 5px / 5px 14px 4px 12px;
+  box-shadow: 3px 4px 0 rgba(43, 43, 51, 0.25);
+  transform: translateX(-50%) rotate(0.8deg);
+}
+
+#wanted[hidden] {
+  display: none;
+}
+
+#wanted .stars {
+  font-size: 28px;
+  letter-spacing: 2px;
+  line-height: 1.1;
+}
+
+#wanted .stars b {
+  color: var(--accent);
+  font-weight: normal;
+  display: inline-block;
+}
+
+#wanted .stars b.new {
+  animation: star-in 0.6s ease-out;
+}
+
+#wanted .stars span {
+  opacity: 0.25;
+}
+
+#wanted.searching .stars b {
+  animation: star-blink 0.8s infinite;
+}
+
+.wanted-note {
+  font-size: 13px;
+}
+
+.wanted-bar {
+  height: 5px;
+  margin-top: 3px;
+  border: 1px solid var(--ink);
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.wanted-bar i {
+  display: block;
+  height: 100%;
+  transform-origin: left;
+  transform: scaleX(0);
+}
+
+.wanted-bar.evade i { background: #2f6fd0; }
+.wanted-bar.bust i { background: var(--accent); }
+
+@keyframes star-blink {
+  50% { opacity: 0.25; }
+}
+
+@keyframes star-in {
+  0% { transform: scale(2.6) rotate(-40deg); opacity: 0; }
+  100% { transform: scale(1) rotate(0); opacity: 1; }
+}
+
+#siren-glow {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transition: opacity 0.4s;
+}
+
+#siren-glow.on {
+  opacity: 1;
+  animation: siren 0.7s steps(2) infinite;
+}
+
+@keyframes siren {
+  0% { box-shadow: inset 26px 0 40px -18px rgba(224, 67, 58, 0.65), inset -26px 0 40px -18px rgba(47, 111, 208, 0.65); }
+  100% { box-shadow: inset 26px 0 40px -18px rgba(47, 111, 208, 0.65), inset -26px 0 40px -18px rgba(224, 67, 58, 0.65); }
+}
+
 #touch-controls {
   display: none;
 }
@@ -409,8 +499,21 @@ button.big small {
     display: none;
   }
 
+  #wanted {
+    top: auto;
+    left: auto;
+    right: 8px;
+    bottom: 300px;
+    min-width: 130px;
+    transform: rotate(0.8deg);
+  }
+
+  #wanted .stars {
+    font-size: 20px;
+  }
+
   #dash {
-    top: 56px;
+    top: 64px;
     gap: 10px;
     padding: 4px 12px;
   }

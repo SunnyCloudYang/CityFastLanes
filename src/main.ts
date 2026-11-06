@@ -22,6 +22,7 @@ import { PEDESTRIAN_SNAPSHOT_STRIDE, SNAPSHOT_STRIDE, type SimulationCommand, ty
 import { Replay, type ReplayData, type ReplayInput } from './sim/Replay';
 import { TrafficScore } from './sim/TrafficScore';
 import { Vehicle, VEHICLE_KINDS } from './sim/Vehicle';
+import { CALM_WANTED, CRIME_NAMES, type WantedEvent, type WantedSnapshot } from './sim/Wanted';
 import { NO_POWERS, World, type PlayerPowers } from './sim/World';
 import { Hud } from './ui/Hud';
 import { MapEditor } from './ui/MapEditor';
@@ -52,6 +53,8 @@ class Game {
   private readonly pickups = new PickupRenderer();
   private readonly dash = new DoodleDash({ seed: 23 });
   private powersKey = '';
+  private wantedState: WantedSnapshot = { ...CALM_WANTED };
+  private wantedQueue: WantedEvent[] = [];
   private lastViolationCount = 0;
   private readonly rig = new CameraRig();
   private readonly sketch: SketchRenderer;
@@ -133,6 +136,13 @@ class Game {
       onReplayExport: () => this.exportReplay(),
       onDashStart: () => this.toggleDash(),
       onDashClose: () => { this.release(); this.select(null); },
+      onPolice: (enabled) => {
+        this.settings.police = enabled;
+        this.world.setPolice(enabled);
+        this.send({ type: 'police', enabled });
+        this.persist();
+        this.hud.toast(enabled ? '警察追缉已开启：违法会被通缉' : '警察追缉已关闭');
+      },
     });
     new TouchControls(this.input, () => this.takeControl(), () => this.cycleView());
     this.setNight(this.settings.night);
@@ -167,6 +177,9 @@ class Game {
     }
     this.vehicles.clear();
     this.world = new World(def, this.fleet);
+    this.world.setPolice(this.settings.police);
+    this.wantedState = { ...CALM_WANTED };
+    this.wantedQueue = [];
     this.startWorker();
     this.built = buildScene(this.world.net);
     this.scene.add(this.built.root);
@@ -210,6 +223,7 @@ class Game {
       // Only the latest snapshot matters for rendering; coalesce bursts of
       // per-step messages instead of rebuilding state for each one.
       this.pendingSnapshot = event.data;
+      this.wantedQueue.push(...event.data.wantedEvents);
       if (this.lastStepSent) this.simMs = this.simMs * 0.85 + (performance.now() - this.lastStepSent) * 0.15;
     };
     worker.onerror = () => {
@@ -219,6 +233,7 @@ class Game {
       this.hud.toast('Worker 不可用，已切换主线程模拟');
     };
     worker.postMessage({ type: 'init', def: this.world.def, fleet: this.fleet } satisfies SimulationCommand);
+    if (!this.settings.police) worker.postMessage({ type: 'police', enabled: false } satisfies SimulationCommand);
   }
 
   private send(command: SimulationCommand): void { this.simWorker?.postMessage(command); }
@@ -237,7 +252,9 @@ class Game {
       }
       v.pos.x = data[o + 4]; v.pos.y = data[o + 5]; v.heading = data[o + 6];
       v.prevPos.x = data[o + 7]; v.prevPos.y = data[o + 8]; v.prevHeading = data[o + 9];
-      v.speed = data[o + 10]; v.steer = data[o + 11]; v.controller = data[o + 12] ? 'player' : 'ai';
+      v.speed = data[o + 10]; v.steer = data[o + 11];
+      v.controller = data[o + 12] === 1 ? 'player' : data[o + 12] === 2 ? 'pursuit' : 'ai';
+      v.police = (data[o + 13] & 1) !== 0; v.pursuing = (data[o + 13] & 2) !== 0;
       const route = snapshot.routes[id] ?? [];
       v.lane = route[0] >= 0 ? this.world.net.lanes[route[0]] ?? null : null;
       v.route = route.slice(1).map((laneId) => this.world.net.lanes[laneId]).filter(Boolean);
@@ -264,6 +281,7 @@ class Game {
     for (const signal of this.world.net.signals) signal.update(dt);
     this.world.time = snapshot.time;
     this.world.collisionCount = snapshot.collisions;
+    this.wantedState = snapshot.wanted;
     this.lastScoreTime = snapshot.time;
     this.updateGameplay(dt);
   }
@@ -421,6 +439,36 @@ class Game {
     if (!at) return;
     const points = event.points ? ` ${event.points > 0 ? '+' : ''}${event.points}` : '';
     this.hud.pop(`${event.text}${points}`, at.x, at.y, POP_TONES[event.kind]);
+  }
+
+  private processWanted(): void {
+    const events = this.wantedQueue;
+    if (!events.length) return;
+    this.wantedQueue = [];
+    const el = this.renderer.domElement;
+    const centre = { x: el.clientWidth / 2, y: el.clientHeight * 0.34 };
+    const player = this.controlling ? this.selected : null;
+    const stars = (n: number) => '★'.repeat(n);
+    for (const event of events) {
+      if (event.kind === 'crime' && event.crime) {
+        const at = player ? this.screenOf(player.pos, 3.2) : null;
+        if (at) this.hud.pop(`${CRIME_NAMES[event.crime]}！`, at.x, at.y, 'bad');
+      } else if (event.kind === 'starUp') {
+        this.hud.pop(`通缉 ${stars(event.stars)}`, centre.x, centre.y, 'combo');
+        this.hud.toast(event.stars === 1 ? '你被通缉了！甩开警察的视线，逃出搜索圈' : `通缉升级：${event.stars} 星，更多警车出动`);
+      } else if (event.kind === 'starDown') {
+        this.hud.pop(`甩掉一颗星 ${stars(event.stars)}`, centre.x, centre.y, 'combo');
+      } else if (event.kind === 'swap') {
+        this.hud.pop(event.stars ? `换车脱身 ${stars(event.stars)}` : '换车脱身，通缉解除！', centre.x, centre.y, 'combo');
+      } else if (event.kind === 'cleared') {
+        this.hud.pop('逃脱成功！', centre.x, centre.y, 'combo');
+        this.hud.toast('警方放弃追捕，通缉解除');
+      } else if (event.kind === 'busted') {
+        this.hud.pop('被捕！', centre.x, centre.y, 'combo');
+        this.hud.toast('你被警察逮捕了，车辆已交还 AI');
+        if (this.controlling) this.release();
+      }
+    }
   }
 
   private syncPowers(powers: PlayerPowers): void {
@@ -641,6 +689,8 @@ class Game {
           this.lastStepSent = performance.now();
         } else {
           this.world.step(DT);
+          this.wantedQueue.push(...this.world.wanted.drainEvents());
+          this.wantedState = this.world.wanted.snapshot();
           this.lastScoreTime = this.world.time;
           this.updateGameplay(DT);
         }
@@ -649,8 +699,10 @@ class Game {
       if (!this.simWorker && n) this.simMs = this.simMs * 0.85 + (performance.now() - simStart) * 0.15;
       if (n >= MAX_STEPS) this.acc = 0;
     }
+    this.processWanted();
     const alpha = this.acc / DT;
-    this.vehicles.sync(this.world, alpha, this.selectedId, this.controlling, this.rig.mode === 'top');
+    this.vehicles.sync(this.world, alpha, this.selectedId, this.controlling, this.rig.mode === 'top', this.clock);
+    this.overlay.setSearch(this.controlling ? this.wantedState.search : null);
     this.pedestrians.sync(this.world, alpha);
     this.overlay.update(this.world, this.clock);
     this.pickups.update(this.dash.pickups, this.clock, this.rig.mode === 'top' ? Math.min(4, Math.max(1, this.rig.viewHeight / 90)) : 1);
@@ -665,7 +717,7 @@ class Game {
     this.renderer.info.reset();
     this.sketch.render(this.scene, this.rig.camera, this.clock, this.rig.mode === 'fp' && v ? Math.abs(v.speed) : 0);
     this.statusTimer -= real;
-    if (this.statusTimer <= 0) { this.statusTimer = 0.1; this.refreshRoute(); this.updateStatus(v); this.updateDashHud(); }
+    if (this.statusTimer <= 0) { this.statusTimer = 0.1; this.refreshRoute(); this.updateStatus(v); this.updateDashHud(); this.hud.setWanted(this.wantedState, this.controlling); }
     requestAnimationFrame(this.frame);
   };
 
@@ -673,7 +725,7 @@ class Game {
     const mode = this.replaying ? '回放' : this.controlling ? '驾驶中' : v ? '跟随' : this.editing ? '编辑地图' : '观察';
     const lines = [
       `<div class="mode">${mode} · ${VIEW_NAMES[this.rig.mode]}</div>`,
-      `<div>车辆 ${this.world.count(false)} · 自行车 ${this.world.count(true)} · 公交 ${this.world.countKind('bus')} · 行人 ${this.world.pedestrians.length}</div>`,
+      `<div>车辆 ${this.world.count(false)} · 自行车 ${this.world.count(true)} · 公交 ${this.world.countKind('bus')} · 警车 ${this.world.policeUnits().length} · 行人 ${this.world.pedestrians.length}</div>`,
     ];
     if (v) lines.push(`<div class="accent">${KIND_NAMES[v.kind]} #${v.id}</div>`, `<div class="speed">${Math.round(Math.abs(v.speed) * 3.6)} <small>km/h</small></div>`);
     if (this.controlling) lines.push(`<div>交规评分 <b>${this.score.score}</b> · 安全 ${Math.floor(this.score.safeStreak)}s</div>`);

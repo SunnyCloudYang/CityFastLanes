@@ -117,7 +117,15 @@ export class Vehicle {
   prevHeading: number;
   speed = 0;
   steer = 0;
-  controller: 'ai' | 'player' = 'ai';
+  /** `pursuit` is a police unit driving off the lane graph straight at the player. */
+  controller: 'ai' | 'player' | 'pursuit' = 'ai';
+  police = false;
+  /** Police unit with lights and siren on, chasing the wanted player. */
+  pursuing = false;
+  /** Seconds a free-driving pursuit unit has been stuck. */
+  pursuitStuck = 0;
+  /** World time before which a pursuit unit must stay on the lane graph. */
+  laneOnlyUntil = 0;
 
   lane: Lane | null = null;
   /** Previous lane still occupied by the rear of a long vehicle. */

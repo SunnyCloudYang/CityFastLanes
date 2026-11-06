@@ -8,13 +8,14 @@ export interface Settings {
   style: SketchStyle;
   night: number;
   sketch: boolean;
+  police: boolean;
 }
 
 const KEY = 'city-fast-lanes.settings.v1';
 const STYLES: SketchStyle[] = ['pencil', 'pen', 'blueprint', 'charcoal'];
 
 export function loadSettings(storage?: Storage): Settings {
-  const fallback: Settings = { mapId: 'downtown', fleet: { ...DEFAULT_FLEET }, style: 'pencil', night: 0, sketch: true };
+  const fallback: Settings = { mapId: 'downtown', fleet: { ...DEFAULT_FLEET }, style: 'pencil', night: 0, sketch: true, police: true };
   try {
     const target = storage ?? (typeof localStorage === 'undefined' ? null : localStorage);
     const value: unknown = target ? JSON.parse(target.getItem(KEY) ?? '{}') : {};
@@ -27,6 +28,7 @@ export function loadSettings(storage?: Storage): Settings {
       style: STYLES.includes(data.style as SketchStyle) ? (data.style as SketchStyle) : fallback.style,
       night: numberValue(data.night, 0, 1, fallback.night),
       sketch: typeof data.sketch === 'boolean' ? data.sketch : fallback.sketch,
+      police: typeof data.police === 'boolean' ? data.police : fallback.police,
     };
   } catch {
     return fallback;

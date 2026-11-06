@@ -25,7 +25,9 @@ import { idm, type IdmParams } from './ai/IDM';
 import { satMTV } from './Collision';
 import { Pedestrian } from './Pedestrian';
 import { clampFleet, fleetFromTotals, motorTotal, type FleetCounts } from './Fleet';
+import { TrafficScore } from './TrafficScore';
 import { SPECS, VEHICLE_KINDS, Vehicle, type VehicleKind } from './Vehicle';
+import { UNITS_PER_STAR, Wanted, type CrimeKind } from './Wanted';
 
 const MOTOR_COLORS = [0xd9534f, 0x3b7dd8, 0xe0a030, 0x4caf7a, 0x8e6cc0, 0xe7e3da, 0x5a5a5a, 0xd96f9e];
 const BIKE_COLORS = [0xe0433a, 0x2f8fd0, 0xf0b429, 0x3fae6a, 0xff7a3d];
@@ -78,6 +80,25 @@ const BOOST_SPEED = 1.45;
 const SIREN_RANGE = 48;
 const SIREN_PULL_OVER = 1.5;
 
+export const POLICE_COLOR = 0xf4f4f0;
+const POLICE_PATROL = 4;
+const SIGHT_RANGE = 75;
+const SIGHT_INTERVAL = 0.2;
+const PURSUIT_SPEED = 23;
+const PURSUIT_LANE_SPEED = 19;
+const PURSUIT_LIMIT_SCALE = 1.45;
+/** Free driving starts this close to the player and ends beyond the exit distance. */
+const DIRECT_ENTER = 110;
+const DIRECT_EXIT = 140;
+const REPLAN_INTERVAL = 1.2;
+const REINFORCE_INTERVAL = 1.5;
+const REINFORCE_MIN = 90;
+const REINFORCE_MAX = 230;
+const SPEEDING = 19;
+/** Taking another vehicle this soon after leaving one counts as a getaway swap. */
+const SWAP_GRACE = 6;
+const CRASH_CRIME_COOLDOWN = 1.5;
+
 export class World {
   readonly net: RoadNetwork;
   readonly vehicles: Vehicle[] = [];
@@ -88,6 +109,17 @@ export class World {
   time = 0;
   collisionCount = 0;
   powers: PlayerPowers = { ...NO_POWERS };
+  readonly wanted = new Wanted();
+  private policeOn = true;
+  private readonly policeRng: Random;
+  private readonly crimeWatch = new TrafficScore();
+  private crimeEvents = 0;
+  private sightTimer = 0;
+  private readonly watchers = new Set<Vehicle>();
+  private crashCooldown = 0;
+  private releasedAt = -Infinity;
+  private replanTimer = 0;
+  private reinforceTimer = 0;
   private signalScale = 1;
   private readonly rng: Random;
   private readonly pedestrianRng: Random;
@@ -112,6 +144,7 @@ export class World {
     this.net = new RoadNetwork(def);
     this.rng = new Random(seed * 9973 + 1);
     this.pedestrianRng = new Random(seed * 6151 + 17);
+    this.policeRng = new Random(seed * 4219 + 5);
     this.buildings = def.decor
       .filter((d) => d.type === 'building')
       .map((d) => {
@@ -129,6 +162,7 @@ export class World {
       this.laneIndex.insert(lane, (minX + maxX) / 2, (minY + maxY) / 2, Math.hypot(maxX - minX, maxY - minY) / 2);
     }
     this.fill();
+    for (let tries = 0; tries < 40 && this.policeUnits().length < POLICE_PATROL; tries++) this.trySpawn('car', [], { police: true });
     this.buildPedestrianNetwork();
     this.fillPedestrians();
   }
@@ -151,8 +185,20 @@ export class World {
 
   countKind(kind: VehicleKind): number {
     let n = 0;
-    for (const v of this.vehicles) if (v.kind === kind) n++;
+    for (const v of this.vehicles) if (v.kind === kind && !v.police) n++;
     return n;
+  }
+
+  get policeEnabled(): boolean {
+    return this.policeOn;
+  }
+
+  /** Turns the police and wanted system on or off; off removes every police unit. */
+  setPolice(enabled: boolean): void {
+    this.policeOn = enabled;
+    if (enabled) return;
+    this.wanted.clear();
+    for (const v of this.policeUnits()) this.remove(v);
   }
 
   get targetMotor(): number {
@@ -187,28 +233,45 @@ export class World {
     this.rebuildOccupancy();
     this.updatePedestrians(dt);
     const players = this.players;
+    // AI traffic yields to everything that does not follow the lane graph.
+    const freeDrivers = this.vehicles.filter((v) => v.controller !== 'ai');
+    const sirens = this.vehicles.filter((v) => v.pursuing);
     for (const v of this.vehicles) {
-      if (v.controller === 'ai') this.driveAI(v, dt, players);
+      if (v.controller === 'ai') this.driveAI(v, dt, freeDrivers, sirens);
+      else if (v.controller === 'pursuit') this.drivePursuit(v, dt, this.pursuitGoal(players[0] ?? null));
       else this.drivePlayer(v, dt);
     }
     for (const v of this.vehicles) if (v.controller === 'ai') this.advance(v);
     this.vehicleIndex.clear();
     for (const v of this.vehicles) this.vehicleIndex.insert(v, v.pos.x, v.pos.y, v.spec.length / 2);
     for (const p of players) this.collide(p);
+    this.stepPolice(dt, players[0] ?? null);
     this.recycle(players);
     this.spawnTick(players);
   }
 
   takeControl(v: Vehicle): void {
     if (v.controller === 'player') return;
+    const getaway = this.players.length > 0 || this.time - this.releasedAt < SWAP_GRACE;
     for (const p of this.players) this.releaseControl(p);
     this.detach(v);
     v.controller = 'player';
+    v.pursuing = false;
     v.input = { throttle: 0, steer: 0, handbrake: false };
+    this.crimeWatch.reset();
+    this.crimeEvents = 0;
+    if (getaway) this.wanted.swapVehicle(this.policeSees(v.pos));
+  }
+
+  /** Reports an offence by the player; police seeing it raise more heat. */
+  reportCrime(kind: CrimeKind, player: Vehicle, scale = 1): void {
+    if (!this.policeOn) return;
+    this.wanted.crime(kind, this.policeSees(player.pos), scale, { pos: player.pos, heading: player.heading });
   }
 
   releaseControl(v: Vehicle): void {
     if (v.controller !== 'player') return;
+    this.releasedAt = this.time;
     v.controller = 'ai';
     v.speed = Math.max(0, v.speed);
     v.stuckTime = 0;
@@ -221,7 +284,7 @@ export class World {
 
   // ---------------------------------------------------------------- AI
 
-  private driveAI(v: Vehicle, dt: number, players: Vehicle[]): void {
+  private driveAI(v: Vehicle, dt: number, freeDrivers: Vehicle[], sirens: Vehicle[]): void {
     v.laneChangeCooldown = Math.max(0, v.laneChangeCooldown - dt);
     if (v.laneChange) {
       v.laneChange.progress = Math.min(1, v.laneChange.progress + dt / v.laneChange.duration);
@@ -242,13 +305,15 @@ export class World {
       v.reserved.holders.delete(v);
       v.reserved = null;
     }
-    const want = spec.desiredSpeed * v.driverFactor;
+    const chasing = v.pursuing;
+    const want = chasing ? PURSUIT_LANE_SPEED : spec.desiredSpeed * v.driverFactor;
+    const limitScale = chasing ? PURSUIT_LIMIT_SCALE : 1;
 
     // Slow down ahead of curves: the speed we may carry while braking into the next lanes.
-    let v0 = Math.min(lane.speedLimit, want);
+    let v0 = Math.min(lane.speedLimit * limitScale, want);
     let ahead = distToEnd - half;
     for (let i = 0; i < 2 && i < v.route.length; i++) {
-      const lim = Math.min(v.route[i].speedLimit, want);
+      const lim = Math.min(v.route[i].speedLimit * limitScale, want);
       v0 = Math.min(v0, Math.sqrt(lim * lim + 2 * 1.4 * Math.max(0, ahead)));
       ahead += v.route[i].length;
     }
@@ -268,9 +333,14 @@ export class World {
     const base = v.isBike ? IDM_BIKE : IDM_MOTOR;
     const params: IdmParams = { ...base, a: spec.idmAccel };
     let { gap, speed: leadSpeed } = this.findLeader(v);
+    // Units with the siren on weave past civilian queues instead of following them.
+    const overtaking = chasing && gap < 20;
+    if (chasing) gap = Infinity;
 
     const next = v.route[0];
-    if (lane.kind === 'road' && next?.kind === 'connector' && v.reserved !== next) {
+    if (chasing && lane.kind === 'road' && next?.kind === 'connector' && distToEnd - half < 22) {
+      v0 = Math.min(v0, next.turn === 'straight' ? 12 : 8);
+    } else if (lane.kind === 'road' && next?.kind === 'connector' && v.reserved !== next) {
       if (!this.tryReserve(v, lane, next, distToEnd)) {
         const stopGap = distToEnd - half + base.s0 - STOP_LINE_BUFFER;
         if (stopGap < gap) {
@@ -285,14 +355,15 @@ export class World {
       leadSpeed = 0;
     }
     let pullOver = false;
-    for (const p of players) {
+    for (const p of freeDrivers) {
       const g = coneGap(v, p);
       if (g < gap) {
         gap = g;
         leadSpeed = Math.max(0, p.speed);
       }
-      if (this.powers.siren && sirenReaches(p, v)) pullOver = true;
+      if (this.powers.siren && p.controller === 'player' && sirenReaches(p, v)) pullOver = true;
     }
+    if (!v.police) for (const unit of sirens) if (sirenReaches(unit, v)) pullOver = true;
     if (pullOver) v0 = Math.min(v0, 1.2);
     if (v.stuckTime < 8) {
       for (const u of this.vehicles) {
@@ -314,6 +385,7 @@ export class World {
     const ld = v.kind === 'bus' && lane.kind === 'connector' ? 3.5 : clamp(v.speed * 0.9, 3.5, 12);
     let target = this.pathPoint(v, v.s + ld);
     if (pullOver && !v.isBike) target = add(target, scale(rightOf(fromAngle(v.heading)), SIREN_PULL_OVER));
+    if (overtaking) target = add(target, scale(rightOf(fromAngle(v.heading)), -SIREN_PULL_OVER));
     const dx = target.x - v.pos.x;
     const dy = target.y - v.pos.y;
     const c = Math.cos(v.heading);
@@ -621,6 +693,11 @@ export class World {
       if (mtv) {
         this.collisionCount++;
         bump(p, mtv);
+        // Being rammed by a pursuing unit is not the player's offence.
+        if (!u.pursuing && this.crashCooldown <= 0 && Math.abs(p.speed - u.speed) > 0.5) {
+          this.crashCooldown = CRASH_CRIME_COOLDOWN;
+          this.reportCrime(u.police ? 'hitPolice' : 'crash', p);
+        }
       }
     }
     for (const b of this.buildingIndex.query(p.pos.x, p.pos.y, p.spec.length)) {
@@ -636,7 +713,246 @@ export class World {
     p.pos.y = clamp(p.pos.y, bd.minY - 30, bd.maxY + 30);
   }
 
-  private nearestLane(v: Vehicle): { lane: Lane; s: number } {
+  // ---------------------------------------------------------------- police
+
+  policeUnits(): Vehicle[] {
+    return this.vehicles.filter((v) => v.police && v.controller !== 'player');
+  }
+
+  /** Whether any police unit has an unobstructed view of a point. */
+  policeSees(point: Vec2): boolean {
+    return this.policeUnits().some((unit) => this.lineOfSight(unit.pos, point));
+  }
+
+  /** Buildings block sight; anything beyond SIGHT_RANGE is out of view. */
+  lineOfSight(a: Vec2, b: Vec2): boolean {
+    return distance(a, b) <= SIGHT_RANGE && this.unobstructed(a, b);
+  }
+
+  private unobstructed(a: Vec2, b: Vec2): boolean {
+    const d = distance(a, b);
+    const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    for (const building of this.buildingIndex.query(mid.x, mid.y, d / 2 + 2)) {
+      if (distanceToSegment(building.c, a, b) > building.r) continue;
+      if (segmentHitsPolygon(a, b, building.poly)) return false;
+    }
+    return true;
+  }
+
+  /** A corridor as wide as the vehicle, so free driving never cuts through a building corner. */
+  private clearPath(v: Vehicle, to: Vec2): boolean {
+    const dir = normalize(sub(to, v.pos));
+    const side = scale(rightOf(dir), v.spec.width / 2 + 0.6);
+    return this.unobstructed(v.pos, to) && this.unobstructed(add(v.pos, side), add(to, side)) && this.unobstructed(sub(v.pos, side), sub(to, side));
+  }
+
+  /** The player while in sight, otherwise the last sighting (police do not cheat). */
+  private pursuitGoal(player: Vehicle | null): { pos: Vec2; heading: number; speed: number; live: boolean } | null {
+    if (!player || this.wanted.stars === 0) return null;
+    if (this.wanted.seen) return { pos: player.pos, heading: player.heading, speed: player.speed, live: true };
+    const last = this.wanted.lastSeen;
+    return last ? { pos: last.pos, heading: last.heading, speed: 0, live: false } : null;
+  }
+
+  private stepPolice(dt: number, player: Vehicle | null): void {
+    this.crashCooldown = Math.max(0, this.crashCooldown - dt);
+    const units = this.policeUnits();
+    if (!this.policeOn) return;
+    if (units.length < POLICE_PATROL && this.policeRng.chance(0.05)) this.trySpawn('car', player ? [player] : [], { police: true });
+
+    if (!player) {
+      if (this.wanted.stars > 0 && this.time - this.releasedAt > SWAP_GRACE) this.wanted.clear();
+    } else {
+      this.detectTrafficCrimes(player, dt);
+    }
+
+    this.sightTimer -= dt;
+    if (this.sightTimer <= 0) {
+      this.sightTimer = SIGHT_INTERVAL;
+      this.watchers.clear();
+      if (player) for (const unit of units) if (this.lineOfSight(unit.pos, player.pos)) this.watchers.add(unit);
+    }
+    for (const unit of this.watchers) if (!this.vehicles.includes(unit)) this.watchers.delete(unit);
+    if (player && this.watchers.size && Math.abs(player.speed) > SPEEDING) this.reportCrime('speeding', player, dt);
+
+    const wanted = player ? UNITS_PER_STAR[this.wanted.stars] : 0;
+    this.assignPursuers(units, wanted, player, dt);
+    const pursuers = units.filter((u) => u.pursuing);
+    // Patrols that witness a wanted player join in; they count as visual contact.
+    const seen = pursuers.some((u) => this.watchers.has(u)) || (this.wanted.stars > 0 && this.watchers.size > 0);
+    if (player) {
+      this.steerPursuers(pursuers, player, seen, dt);
+      let nearest = Infinity;
+      for (const unit of pursuers) nearest = Math.min(nearest, distance(unit.pos, player.pos) - (unit.spec.length + player.spec.length) / 4);
+      this.wanted.step(dt, { seen, position: player.pos, heading: player.heading, speed: player.speed, nearestUnit: nearest, units: pursuers.length });
+    }
+    // Reinforcements go home once they are no longer needed and nobody is watching.
+    if (units.length > POLICE_PATROL) {
+      const spare = units.find((u) => !u.pursuing && (!player || distance(u.pos, player.pos) > 160) && !this.protectedIds.has(u.id));
+      if (spare) this.remove(spare);
+    }
+  }
+
+  private detectTrafficCrimes(player: Vehicle, dt: number): void {
+    this.crimeWatch.step(this, player, dt);
+    const events = this.crimeWatch.events;
+    for (let i = this.crimeEvents; i < events.length; i++) {
+      const type = events[i].type;
+      if (type === 'redLight' || type === 'wrongWay') this.reportCrime(type, player);
+    }
+    this.crimeEvents = events.length;
+  }
+
+  private assignPursuers(units: Vehicle[], wanted: number, player: Vehicle | null, dt: number): void {
+    let pursuing = units.filter((u) => u.pursuing);
+    if (pursuing.length > wanted) {
+      const byDistance = player ? [...pursuing].sort((a, b) => distance(b.pos, player.pos) - distance(a.pos, player.pos)) : pursuing;
+      for (const unit of byDistance.slice(0, pursuing.length - wanted)) this.endPursuit(unit);
+      return;
+    }
+    if (!player || pursuing.length === wanted) return;
+    const idle = units
+      .filter((u) => !u.pursuing && u.controller === 'ai' && distance(u.pos, player.pos) < 450)
+      .sort((a, b) => distance(a.pos, player.pos) - distance(b.pos, player.pos));
+    for (const unit of idle) {
+      if (pursuing.length >= wanted) break;
+      this.beginPursuit(unit);
+      pursuing = [...pursuing, unit];
+    }
+    this.reinforceTimer -= dt;
+    if (pursuing.length < wanted && this.reinforceTimer <= 0) {
+      this.reinforceTimer = REINFORCE_INTERVAL;
+      const unit = this.spawnReinforcement(player);
+      if (unit) this.beginPursuit(unit);
+    }
+  }
+
+  private beginPursuit(unit: Vehicle): void {
+    unit.pursuing = true;
+    unit.reserved?.holders.delete(unit);
+    unit.reserved = null;
+    unit.route = [];
+    this.replanTimer = 0;
+  }
+
+  private endPursuit(unit: Vehicle): void {
+    unit.pursuing = false;
+    if (unit.controller === 'pursuit') this.rejoinLanes(unit);
+  }
+
+  private steerPursuers(pursuers: Vehicle[], player: Vehicle, seen: boolean, dt: number): void {
+    this.replanTimer -= dt;
+    const replan = this.replanTimer <= 0;
+    if (replan) this.replanTimer = REPLAN_INTERVAL;
+    const goal = seen ? { pos: player.pos, heading: player.heading } : this.wanted.lastSeen;
+    let goalLanes: Lane[] | null = null;
+    for (const unit of pursuers) {
+      if (!goal) {
+        if (unit.controller === 'pursuit') this.rejoinLanes(unit);
+        continue;
+      }
+      const d = distance(unit.pos, goal.pos);
+      const arrived = !seen && d < 10;
+      if (unit.controller === 'ai' && !arrived && d < DIRECT_ENTER && this.time >= unit.laneOnlyUntil && this.clearPath(unit, goal.pos)) {
+        this.detach(unit);
+        unit.controller = 'pursuit';
+        unit.pursuitStuck = 0;
+        continue;
+      }
+      if (unit.controller === 'pursuit') {
+        const stuck = unit.pursuitStuck > 2;
+        if (stuck || arrived || d > DIRECT_EXIT || (d > 12 && !this.clearPath(unit, goal.pos))) {
+          if (stuck) unit.laneOnlyUntil = this.time + 5;
+          this.rejoinLanes(unit);
+        }
+        continue;
+      }
+      if (!replan || !goal || !unit.lane) continue;
+      // Either carriageway next to the goal will do; take whichever is quicker to reach.
+      goalLanes ??= [...new Set([this.nearestLaneAt(goal.pos, goal.heading).lane, this.nearestLaneAt(goal.pos, goal.heading + Math.PI).lane])];
+      // Already on a goal lane with the target still ahead: just keep driving.
+      if (goalLanes.includes(unit.lane) && unit.lane.project(goal.pos) > unit.s - 3) continue;
+      let best: Lane[] | null = null;
+      let bestLength = Infinity;
+      for (const lane of goalLanes) {
+        if (lane === unit.lane) continue;
+        const path = findRoute(unit.lane, lane, 20, 'motor', false);
+        const length = path ? path.reduce((sum, l) => sum + l.length, 0) : Infinity;
+        if (length < bestLength) {
+          best = path;
+          bestLength = length;
+        }
+      }
+      if (best?.length) unit.route = best;
+    }
+  }
+
+  /** Free driving straight at the player: predictive aim, boxing in when the player slows. */
+  private drivePursuit(v: Vehicle, dt: number, player: { pos: Vec2; heading: number; speed: number } | null): void {
+    const spec = v.spec;
+    if (!player) {
+      this.rejoinLanes(v);
+      return;
+    }
+    const d = distance(v.pos, player.pos);
+    const lead = clamp(d / 18, 0, 1.2);
+    const aim = {
+      x: player.pos.x + Math.cos(player.heading) * player.speed * lead,
+      y: player.pos.y + Math.sin(player.heading) * player.speed * lead,
+    };
+    const dx = aim.x - v.pos.x;
+    const dy = aim.y - v.pos.y;
+    const c = Math.cos(v.heading);
+    const sn = Math.sin(v.heading);
+    const alpha = Math.atan2(-dx * sn + dy * c, dx * c + dy * sn);
+    const steer = Math.atan2(2 * spec.wheelbase * Math.sin(alpha), Math.max(Math.hypot(dx, dy), 0.5));
+    let desired = clamp(Math.abs(player.speed) + d * 0.6, 4, PURSUIT_SPEED);
+    if (d < 11 && Math.abs(player.speed) < 3) desired = clamp(d - 5, 0, 4);
+    if (Math.abs(alpha) > 1.4) desired = Math.min(desired, 6);
+    const acc = clamp((desired - v.speed) * 1.8, -spec.maxBrake * 1.2, spec.maxAccel * 1.5);
+    v.integrate(dt, acc, clamp(steer, -spec.maxSteer, spec.maxSteer), 3.2, 0, PURSUIT_SPEED);
+    for (const b of this.buildingIndex.query(v.pos.x, v.pos.y, spec.length)) {
+      if (distance(b.c, v.pos) > b.r + spec.length) continue;
+      const mtv = satMTV(v.corners(), b.poly);
+      if (mtv) bump(v, mtv);
+    }
+    v.pursuitStuck = v.speed < 1 && desired > 2 ? v.pursuitStuck + dt : 0;
+  }
+
+  private rejoinLanes(v: Vehicle): void {
+    v.controller = 'ai';
+    v.speed = Math.max(0, v.speed);
+    v.stuckTime = 0;
+    v.pursuitStuck = 0;
+    const snap = this.nearestLane(v);
+    v.lane = snap.lane;
+    v.s = snap.s;
+    v.route = [];
+    this.ensureRoute(v);
+  }
+
+  /** A fresh unit on a road out of the player's sight, close enough to join quickly. */
+  private spawnReinforcement(player: Vehicle): Vehicle | null {
+    const lanes = this.laneIndex
+      .query(player.pos.x, player.pos.y, REINFORCE_MAX)
+      .filter((lane) => {
+        const d = distance(lane.pointAt(lane.length / 2).p, player.pos);
+        return d > REINFORCE_MIN && d < REINFORCE_MAX && lane.length > 20;
+      });
+    for (let tries = 0; tries < 6 && lanes.length; tries++) {
+      const lane = this.policeRng.pick(lanes);
+      if (this.lineOfSight(lane.pointAt(lane.length / 2).p, player.pos)) continue;
+      const unit = this.trySpawn('car', [player], { police: true, lane });
+      if (unit) return unit;
+    }
+    return null;
+  }
+
+  private nearestLaneAt(pos: Vec2, heading: number): { lane: Lane; s: number } {
+    return this.nearestLane({ pos, heading });
+  }
+
+  private nearestLane(v: { pos: Vec2; heading: number }): { lane: Lane; s: number } {
     let best = { lane: this.net.roadLanes[0], s: 0 };
     let bestScore = Infinity;
     let radius = 32;
@@ -925,44 +1241,47 @@ export class World {
       if (n < this.targets[kind]) this.trySpawn(kind, players);
       else if (n > this.targets[kind]) {
         const victim = this.vehicles.find(
-          (v) => v.kind === kind && v.controller === 'ai' && !this.protectedIds.has(v.id),
+          (v) => v.kind === kind && v.controller === 'ai' && !v.police && !this.protectedIds.has(v.id),
         );
         if (victim) this.remove(victim);
       }
     }
   }
 
-  private trySpawn(kind: VehicleKind, players: Vehicle[]): boolean {
-    const lane = this.rng.pick(this.net.roadLanes);
-    if (!lane || lane.length < 14) return false;
-    const s = this.rng.range(6, lane.length - 6);
-    for (const u of lane.occupants) if (Math.abs(occupancyS(u, lane) - s) < 12) return false;
+  private trySpawn(kind: VehicleKind, players: Vehicle[], options: { police?: boolean; lane?: Lane } = {}): Vehicle | null {
+    // Police draw from their own stream so they never perturb civilian traffic.
+    const rng = options.police ? this.policeRng : this.rng;
+    const lane = options.lane ?? rng.pick(this.net.roadLanes);
+    if (!lane || lane.length < 14) return null;
+    const s = rng.range(6, lane.length - 6);
+    for (const u of lane.occupants) if (Math.abs(occupancyS(u, lane) - s) < 12) return null;
     const spec = SPECS[kind];
     const { p, t } = lane.pointAt(s);
     const pos = add(p, scale(rightOf(t), spec.laneOffset));
-    for (const q of players) if (distance(q.pos, pos) < 25) return false;
+    for (const q of players) if (distance(q.pos, pos) < 25) return null;
     const colors = kind === 'bike' ? BIKE_COLORS : MOTOR_COLORS;
-    const color = kind === 'taxi' ? 0xf0b429 : this.rng.pick(colors);
+    const color = options.police ? POLICE_COLOR : kind === 'taxi' ? 0xf0b429 : rng.pick(colors);
     // Ids are world-scoped so replays can address the recorded vehicle across sessions.
-    const v = new Vehicle(kind, pos, angleOf(t), color, this.rng.range(0.85, 1.1), this.nextVehicleId++);
+    const v = new Vehicle(kind, pos, angleOf(t), color, rng.range(0.85, 1.1), this.nextVehicleId++);
+    v.police = !!options.police;
     // Lane spacing alone misses crossing lanes and reserved approaches at junctions.
-    if (lane.next.some((connector) => connector.holders.size > 0)) return false;
+    if (lane.next.some((connector) => connector.holders.size > 0)) return null;
     for (const u of this.vehicles) {
       if (distance(u.pos, pos) > (u.spec.length + spec.length) / 2 + 1) continue;
-      if (satMTV(v.corners(), u.corners())) return false;
+      if (satMTV(v.corners(), u.corners())) return null;
     }
     v.lane = lane;
     v.s = s;
     lane.occupants.push(v);
     this.ensureRoute(v);
     this.vehicles.push(v);
-    return true;
+    return v;
   }
 
   private recycle(players: Vehicle[]): void {
     for (let i = this.vehicles.length - 1; i >= 0; i--) {
       const v = this.vehicles[i];
-      if (v.controller !== 'ai' || v.stuckTime < STUCK_LIMIT || this.protectedIds.has(v.id)) continue;
+      if (v.controller !== 'ai' || v.pursuing || v.stuckTime < STUCK_LIMIT || this.protectedIds.has(v.id)) continue;
       if (players.some((p) => distance(p.pos, v.pos) < 40)) continue;
       this.remove(v);
     }
@@ -1013,6 +1332,20 @@ function sirenReaches(p: Vehicle, v: Vehicle): boolean {
   const s = Math.sin(p.heading);
   const fwd = dx * c + dy * s;
   return fwd > -4 && fwd < SIREN_RANGE && Math.abs(-dx * s + dy * c) < 9;
+}
+
+function segmentHitsPolygon(a: Vec2, b: Vec2, poly: readonly Vec2[]): boolean {
+  for (let i = 0; i < poly.length; i++) if (segmentsCross(a, b, poly[i], poly[(i + 1) % poly.length])) return true;
+  return false;
+}
+
+function segmentsCross(a: Vec2, b: Vec2, c: Vec2, d: Vec2): boolean {
+  const side = (p: Vec2, q: Vec2, r: Vec2) => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+  const d1 = side(c, d, a);
+  const d2 = side(c, d, b);
+  const d3 = side(a, b, c);
+  const d4 = side(a, b, d);
+  return d1 * d2 < 0 && d3 * d4 < 0;
 }
 
 function bump(p: Vehicle, mtv: Vec2): void {

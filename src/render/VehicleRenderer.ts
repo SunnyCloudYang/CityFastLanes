@@ -102,8 +102,22 @@ export class VehicleRenderer {
   private readonly material = new THREE.MeshLambertMaterial({ color: 0xffffff });
   private readonly headlightMaterial = new THREE.MeshBasicMaterial({ color: 0xffffff });
   private night = 0;
+  /** Police livery: a door stripe and a two-tone light bar, flashing while in pursuit. */
+  private readonly stripe: THREE.InstancedMesh;
+  private readonly lightbar: THREE.InstancedMesh[];
 
   constructor() {
+    const { length: l, width: w } = SPECS.car;
+    this.stripe = new THREE.InstancedMesh(box(l * 0.62, 0.22, w * 1.04).translate(0, 0.78, 0), new THREE.MeshLambertMaterial({ color: 0x23356b }), 64);
+    this.lightbar = [-1, 1].map((side) => {
+      const mesh = new THREE.InstancedMesh(box(0.42, 0.2, w * 0.38).translate(-l * 0.06, 1.53, side * w * 0.2), new THREE.MeshBasicMaterial({ color: 0xffffff }), 64);
+      mesh.count = 0;
+      mesh.frustumCulled = false;
+      return mesh;
+    });
+    this.stripe.count = 0;
+    this.stripe.frustumCulled = false;
+    this.group.add(this.stripe, ...this.lightbar);
     for (const kind of VEHICLE_KINDS) {
       const batches: PartBatch[] = [];
       for (const def of partsFor(kind)) {
@@ -137,9 +151,44 @@ export class VehicleRenderer {
       }
     }
     this.ring.visible = false;
+    this.stripe.count = 0;
+    for (const mesh of this.lightbar) mesh.count = 0;
   }
 
-  sync(world: World, alpha: number, selectedId: number | null, controlling: boolean, showRing: boolean): void {
+  private syncPolice(world: World, alpha: number, time: number): void {
+    const matrix = new THREE.Matrix4();
+    const position = new THREE.Vector3();
+    const quaternion = new THREE.Quaternion();
+    const scale = new THREE.Vector3(1, 1, 1);
+    const up = new THREE.Vector3(0, 1, 0);
+    const color = new THREE.Color();
+    let n = 0;
+    for (const v of world.vehicles) {
+      if (!v.police || n >= 64) continue;
+      const pose = interpolatedPose(v, alpha);
+      position.set(pose.x, 0.2, pose.y);
+      quaternion.setFromAxisAngle(up, -pose.heading);
+      matrix.compose(position, quaternion, scale);
+      this.stripe.setMatrixAt(n, matrix);
+      const flash = Math.floor(time * 6 + v.id) % 2 === 0;
+      for (let side = 0; side < 2; side++) {
+        this.lightbar[side].setMatrixAt(n, matrix);
+        const hue = side === 0 ? 0xe0433a : 0x2f6fd0;
+        this.lightbar[side].setColorAt(n, color.setHex(!v.pursuing ? 0x8a8a92 : flash === (side === 0) ? hue : 0x30303a));
+      }
+      n++;
+    }
+    this.stripe.count = n;
+    this.stripe.instanceMatrix.needsUpdate = true;
+    for (const mesh of this.lightbar) {
+      mesh.count = n;
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    }
+  }
+
+  sync(world: World, alpha: number, selectedId: number | null, controlling: boolean, showRing: boolean, time = 0): void {
+    this.syncPolice(world, alpha, time);
     const vehicles = new Map<VehicleKind, Vehicle[]>(VEHICLE_KINDS.map((kind) => [kind, []]));
     for (const v of world.vehicles) vehicles.get(v.kind)!.push(v);
     const base = new THREE.Matrix4();

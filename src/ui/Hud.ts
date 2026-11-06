@@ -2,6 +2,7 @@ import { FLEET_LABELS, FLEET_LIMITS, type FleetCounts } from '../sim/Fleet';
 import { VEHICLE_KINDS } from '../sim/Vehicle';
 import type { SketchStyle } from '../render/sketch/SketchRenderer';
 import type { ObjectiveMode } from '../sim/Objectives';
+import { MAX_STARS, type WantedSnapshot } from '../sim/Wanted';
 
 export interface HudCallbacks {
   onMap(id: string): void;
@@ -24,6 +25,7 @@ export interface HudCallbacks {
   onReplayExport(): void;
   onDashStart(): void;
   onDashClose(): void;
+  onPolice(enabled: boolean): void;
 }
 
 export interface DashHudState {
@@ -50,6 +52,7 @@ export interface HudInit {
   style: SketchStyle;
   night: number;
   sketch: boolean;
+  police: boolean;
 }
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -60,6 +63,7 @@ export class Hud {
   private readonly speedBtns = [...document.querySelectorAll<HTMLButtonElement>('[data-speed]')];
   private readonly sketch = $<HTMLInputElement>('sketch-toggle');
   private toastTimer = 0;
+  private shownStars = 0;
 
   constructor(init: HudInit, cb: HudCallbacks) {
     const select = $<HTMLSelectElement>('map-select');
@@ -137,6 +141,9 @@ export class Hud {
       input.value = '';
     });
     $('replay-export').addEventListener('click', cb.onReplayExport);
+    const police = $<HTMLInputElement>('police-toggle');
+    police.checked = init.police;
+    police.addEventListener('change', () => { police.blur(); cb.onPolice(police.checked); });
     $('dash-start').addEventListener('click', (event) => { (event.currentTarget as HTMLElement).blur(); cb.onDashStart(); });
     $('dash-again').addEventListener('click', () => { this.hideDashResult(); cb.onDashStart(); });
     $('dash-close').addEventListener('click', () => { this.hideDashResult(); cb.onDashClose(); });
@@ -180,6 +187,31 @@ export class Hud {
     $('dash-mult').textContent = `×${state.multiplier}`;
     $('dash-combo-bar').style.transform = `scaleX(${state.combo.toFixed(3)})`;
     $('dash-powers').innerHTML = state.powers.map((p) => `<span class="chip ${p.kind}">${p.name} ${Math.ceil(p.left)}s</span>`).join('');
+  }
+
+  setWanted(state: WantedSnapshot, driving: boolean): void {
+    const root = $('wanted');
+    const visible = driving && state.stars > 0;
+    root.hidden = !visible;
+    $('siren-glow').classList.toggle('on', visible && state.seen);
+    if (!visible) {
+      this.shownStars = 0;
+      return;
+    }
+    if (state.stars !== this.shownStars) {
+      $('wanted-stars').innerHTML = Array.from({ length: MAX_STARS }, (_, i) =>
+        i < state.stars ? `<b class="${i >= this.shownStars ? 'new' : ''}">★</b>` : '<span>☆</span>').join('');
+      this.shownStars = state.stars;
+    }
+    const searching = !state.seen;
+    root.classList.toggle('searching', searching);
+    $('wanted-note').textContent = state.bust > 0.05
+      ? '快跑！即将被捕'
+      : searching
+        ? state.inZone ? `警方在搜索 · 逃出蓝圈 · 警车 ${state.units}` : `躲藏中 ${Math.round(state.evade * 100)}% · 警车 ${state.units}`
+        : `被盯上了！警车 ${state.units}`;
+    $('wanted-evade').style.transform = `scaleX(${searching ? state.evade.toFixed(3) : 0})`;
+    $('wanted-bust').style.transform = `scaleX(${state.bust.toFixed(3)})`;
   }
 
   /** Floating comic-style text at a screen position. */

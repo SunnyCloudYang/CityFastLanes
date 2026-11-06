@@ -13,6 +13,7 @@
         <h1>铅笔城 <small>City Fast Lanes</small><button id="panel-toggle" aria-label="折叠面板">−</button></h1>
         <div id="panel-body">
           <button id="dash-start" class="big">开始「铅笔快跑」<small>G</small></button>
+          <label class="row"><input type="checkbox" id="police-toggle" checked /> 警察追缉（违法会升星）</label>
           <label class="row">地图 <select id="map-select"></select></label>
           <div id="fleet-controls"></div>
           <div class="row">时速
@@ -48,6 +49,13 @@
         <div class="dash-combo" id="dash-combo"><span id="dash-mult">×1</span><i id="dash-combo-bar"></i></div>
         <div class="dash-powers" id="dash-powers"></div>
       </section>
+      <div id="siren-glow"></div>
+      <section id="wanted" hidden>
+        <div class="stars" id="wanted-stars"></div>
+        <div class="wanted-note" id="wanted-note"></div>
+        <div class="wanted-bar evade"><i id="wanted-evade"></i></div>
+        <div class="wanted-bar bust"><i id="wanted-bust"></i></div>
+      </section>
       <div id="pops"></div>
       <section class="panel" id="dash-result" hidden>
         <div class="stamp" id="dash-rank">S</div>
@@ -57,7 +65,8 @@
       </section>
       <section class="panel" id="help">
         <b>点击</b>选车 · <b>双击 / Enter</b>接管 · <b>Esc</b>交还 AI · <b>Tab</b>换车 · <b>V</b>切视角<br />
-        <b>WASD / 方向键</b>驾驶（观察时平移）· <b>空格</b>手刹 · <b>拖拽</b>平移 · <b>滚轮 / 双指</b>缩放 · <b>Q/E</b>旋转 · <b>P</b>暂停 · <b>G</b>铅笔快跑
+        <b>WASD / 方向键</b>驾驶（观察时平移）· <b>空格</b>手刹 · <b>拖拽</b>平移 · <b>滚轮 / 双指</b>缩放 · <b>Q/E</b>旋转 · <b>P</b>暂停 · <b>G</b>铅笔快跑<br />
+        <b>违法</b>（闯红灯 / 逆行 / 撞车 / 袭警 / 当着警察超速）会被通缉 · <b>甩开视线</b>并逃出蓝色搜索圈即可降星 · 没被看见时<b>换车</b>立减一星 · 停在警车旁 3 秒会<b>被捕</b>
       </section>
       <div id="touch-controls">
         <div id="touch-joystick" aria-label="虚拟摇杆"><div id="touch-knob"></div></div>
