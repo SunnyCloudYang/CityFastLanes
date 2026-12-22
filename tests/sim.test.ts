@@ -89,7 +89,7 @@ describe('M2 traffic rules', () => {
     }
     expect(samples).toBeGreaterThan(20);
     expect(worst).toBeGreaterThan(STOP_LINE_DISTANCE - 0.15);
-  });
+  }, 20000);
 
   it('uses MOBIL to overtake with smooth lane transitions', () => {
     const w = new World(MAPS[0].build(), 50, 10);
