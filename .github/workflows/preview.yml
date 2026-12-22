@@ -6,7 +6,6 @@ on:
       - develop
       - 'feature/**'
   workflow_dispatch:
-  workflow_dispatch:
 
 permissions:
   contents: read
